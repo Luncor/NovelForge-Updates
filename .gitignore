@@ -1,0 +1,6 @@
+artifacts/
+*.log
+*.pfx
+*.key
+.env
+.env.*

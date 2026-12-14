@@ -1,0 +1,67 @@
+name: Windows validation
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Trusted NovelForge commit SHA (40 hex characters)
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: novel-forge-validation
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.actor == github.repository_owner && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - name: Validate source reference
+        shell: pwsh
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          if ($env:SOURCE_SHA -cnotmatch '^[0-9a-fA-F]{40}$') { throw 'Exact 40-character commit SHA required.' }
+      - name: Checkout trusted private source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Luncor/NovelForge
+          ref: ${{ inputs.source_sha }}
+          token: ${{ secrets.SOURCE_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: private-source
+          submodules: false
+      - name: Verify SDK and build
+        working-directory: private-source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $log = Join-Path $env:RUNNER_TEMP 'nf-build.log'
+          $version = & dotnet --version 2>&1
+          if ($LASTEXITCODE -ne 0 -or "$version" -notmatch '^10\.') { throw '.NET 10 SDK not available on runner.' }
+          & dotnet build NovelForge.slnx -c Release --nologo *> $log
+          if ($LASTEXITCODE -ne 0) { throw 'Private build failed. Detailed log retained only temporarily on runner.' }
+          Write-Host 'Release build passed.'
+      - name: Run bootstrap checks
+        working-directory: private-source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $log = Join-Path $env:RUNNER_TEMP 'nf-checks.log'
+          & dotnet run --project tests/NovelForge.Checks -c Release --no-build *> $log
+          if ($LASTEXITCODE -ne 0) { throw 'Private checks failed. No private log is published.' }
+          Write-Host 'Bootstrap checks passed.'
+      - name: Remove private working files
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($name in @('nf-build.log','nf-checks.log')) {
+            $path = Join-Path $env:RUNNER_TEMP $name
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+          }
+          $source = Join-Path $env:GITHUB_WORKSPACE 'private-source'
+          if (Test-Path -LiteralPath $source) { Remove-Item -LiteralPath $source -Recurse -Force }
