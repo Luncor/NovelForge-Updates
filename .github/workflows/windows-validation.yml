@@ -99,6 +99,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           & dotnet build-server shutdown *> $null
+          # This is a dedicated, ephemeral GitHub-hosted Windows runner.
+          # Stop remaining dotnet build/restore processes before removing the checkout.
+          Get-Process -Name dotnet,VBCSCompiler,MSBuild -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           foreach ($name in @('nf-build.log','nf-checks.log')) {
             $path = Join-Path $env:RUNNER_TEMP $name
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
