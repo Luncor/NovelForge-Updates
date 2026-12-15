@@ -110,9 +110,9 @@ jobs:
           $stage = Join-Path $env:RUNNER_TEMP 'nf-preview-stage'
           $log = Join-Path $env:RUNNER_TEMP 'nf-preview.log'
           try {
-            & pwsh -NoProfile -File ./scripts/Build-PortablePreview.ps1 -OutputRoot $stage *> $log
+            & pwsh -NoProfile -File ./scripts/Build-PortablePreview.ps1 -OutputRoot $stage -SmokeTest *> $log
             if ($LASTEXITCODE -ne 0) {
-              $stages = @(Get-Content -LiteralPath $log | Where-Object { $_ -cmatch '^NF_PREVIEW_STAGE: (initialize|publish|runtime|notices|private-file-check|manifest|zip|complete)$' })
+              $stages = @(Get-Content -LiteralPath $log | Where-Object { $_ -cmatch '^NF_PREVIEW_STAGE: (initialize|publish|runtime|notices|private-file-check|manifest|zip|complete|archive-verify|launch|window|close|smoke-complete)$' })
               if ($stages.Count -gt 0) { Write-Host $stages[-1] }
               $codes = foreach ($line in Get-Content -LiteralPath $log) {
                 if ($line -match '(?i)\b(?:error|warning)\s+((?:CS|CA|NU|MSB|NETSDK|AVLN|IL|AD)\d{3,5})\b') { $Matches[1].ToUpperInvariant() }
@@ -120,7 +120,7 @@ jobs:
               $codes | Sort-Object -Unique | Select-Object -First 30 | ForEach-Object { Write-Host "Preview diagnostic: $_" }
               throw 'Portable preview staging failed. No private log is published.'
             }
-            Write-Host 'Portable preview staging and integrity checks passed; no artifact uploaded.'
+            Write-Host 'Portable preview staging, integrity and native startup checks passed; no artifact uploaded.'
           } finally {
             if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
           }
