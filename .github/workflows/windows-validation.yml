@@ -58,8 +58,30 @@ jobs:
           $log = Join-Path $env:RUNNER_TEMP 'nf-build.log'
           $version = & dotnet --version 2>&1
           if ($LASTEXITCODE -ne 0 -or "$version" -notmatch '^10\.') { throw '.NET 10 SDK not available on runner.' }
-          & dotnet build NovelForge.slnx -c Release --nologo *> $log
-          if ($LASTEXITCODE -ne 0) { throw 'Private build failed. Detailed log retained only temporarily on runner.' }
+          & dotnet build NovelForge.slnx -c Release --nologo --disable-build-servers *> $log
+          $exit = $LASTEXITCODE
+          if ($exit -ne 0) {
+            $root = (Get-Location).Path
+            $summary = foreach ($line in Get-Content -LiteralPath $log) {
+              if ($line -match '(?i)\b(?:error|warning)\s+((?:CS|CA|NU|MSB|NETSDK|AVLN|IL|AD)\d{3,5})\b') {
+                $code = $Matches[1].ToUpperInvariant()
+                $position = 'no-location'
+                if ($line -match '^\s*(.+?)\((\d+),(\d+)\)\s*:') {
+                  $file = $Matches[1].Trim()
+                  $row = $Matches[2]
+                  $column = $Matches[3]
+                  try {
+                    $relative = [IO.Path]::GetRelativePath($root, [IO.Path]::GetFullPath($file)).Replace('\','/').ToLowerInvariant()
+                    $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($relative))).Substring(0,12)
+                    $position = "$hash/$row/$column"
+                  } catch {}
+                }
+                "$code $position"
+              }
+            }
+            $summary | Sort-Object -Unique | Select-Object -First 100 | ForEach-Object { Write-Host "Diagnostic: $_" }
+            throw 'Private build failed. Only diagnostic identifiers and anonymous locations are reported.'
+          }
           Write-Host 'Release build passed.'
       - name: Run bootstrap checks
         working-directory: private-source
@@ -68,16 +90,25 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
           $log = Join-Path $env:RUNNER_TEMP 'nf-checks.log'
-          & dotnet run --project tests/NovelForge.Checks -c Release --no-build *> $log
+          & dotnet run --project tests/NovelForge.Checks -c Release --no-build --no-restore *> $log
           if ($LASTEXITCODE -ne 0) { throw 'Private checks failed. No private log is published.' }
           Write-Host 'Bootstrap checks passed.'
       - name: Remove private working files
         if: always()
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          & dotnet build-server shutdown *> $null
           foreach ($name in @('nf-build.log','nf-checks.log')) {
             $path = Join-Path $env:RUNNER_TEMP $name
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
           }
           $source = Join-Path $env:GITHUB_WORKSPACE 'private-source'
-          if (Test-Path -LiteralPath $source) { Remove-Item -LiteralPath $source -Recurse -Force }
+          for ($attempt = 1; $attempt -le 4; $attempt++) {
+            if (-not (Test-Path -LiteralPath $source)) { break }
+            try { Remove-Item -LiteralPath $source -Recurse -Force -ErrorAction Stop }
+            catch {
+              if ($attempt -eq 4) { throw 'Private cleanup failed; hosted runner disposal will remove the workspace.' }
+              Start-Sleep -Seconds 2
+            }
+          }
