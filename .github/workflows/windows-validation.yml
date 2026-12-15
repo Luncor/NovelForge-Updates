@@ -19,6 +19,11 @@ jobs:
     if: github.repository == 'Luncor/NovelForge-Updates' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner))
     runs-on: windows-2025
     timeout-minutes: 20
+    outputs:
+      source_sha: ${{ steps.source.outputs.sha }}
+      build: ${{ steps.build.outcome }}
+      checks: ${{ steps.checks.outcome }}
+      cleanup: ${{ steps.cleanup.outcome }}
     steps:
       - name: Checkout public build request
         if: github.event_name == 'push'
@@ -50,6 +55,7 @@ jobs:
           path: private-source
           submodules: false
       - name: Verify SDK and build
+        id: build
         working-directory: private-source
         shell: pwsh
         run: |
@@ -84,6 +90,7 @@ jobs:
           }
           Write-Host 'Release build passed.'
       - name: Run bootstrap checks
+        id: checks
         working-directory: private-source
         shell: pwsh
         run: |
@@ -94,6 +101,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Private checks failed. No private log is published.' }
           Write-Host 'Bootstrap checks passed.'
       - name: Remove private working files
+        id: cleanup
         if: always()
         shell: pwsh
         run: |
@@ -115,3 +123,49 @@ jobs:
               Start-Sleep -Seconds 2
             }
           }
+
+  record-status:
+    needs: validate
+    if: ${{ always() && !cancelled() && github.repository == 'Luncor/NovelForge-Updates' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout public metadata only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: main
+          fetch-depth: 1
+      - name: Write sanitized validation record
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
+          VALIDATION: ${{ needs.validate.result }}
+          BUILD: ${{ needs.validate.outputs.build }}
+          CHECKS: ${{ needs.validate.outputs.checks }}
+          CLEANUP: ${{ needs.validate.outputs.cleanup }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then SOURCE_SHA=unknown; fi
+          safe_status() {
+            case "$1" in success|failure|cancelled|skipped) printf '%s' "$1";; *) printf 'unknown';; esac
+          }
+          {
+            printf '# Son doğrulama durumu\n\n'
+            printf 'Otomatik kayıt: %s UTC\n\n' "$(date -u +'%Y-%m-%d %H:%M:%S')"
+            printf -- '- Kaynak SHA: `%s`\n' "$SOURCE_SHA"
+            printf -- '- Doğrulama: %s\n' "$(safe_status "$VALIDATION")"
+            printf -- '- Derleme: %s\n' "$(safe_status "$BUILD")"
+            printf -- '- Testler: %s\n' "$(safe_status "$CHECKS")"
+            printf -- '- Temizlik: %s\n' "$(safe_status "$CLEANUP")"
+            printf -- '- Run: [#%s / attempt %s](%s/%s/actions/runs/%s)\n' "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+            printf '\nBu kayıt yalnız ilgili SHA içindir; fiziksel kabul veya yayın onayı değildir. Güncel Actions sonucu önceliklidir.\n'
+          } > SON_DURUM.md
+          cat SON_DURUM.md >> "$GITHUB_STEP_SUMMARY"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- SON_DURUM.md
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m 'ci: record validation status [skip ci]'
+          git push origin HEAD:main
