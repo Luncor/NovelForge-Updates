@@ -1,9 +1,6 @@
 # Novel Forge — Updates
 Official distribution and Windows validation channel for Novel Forge by Imperial Forge.
+No application release is available yet.
 
-No source code, private logs, user data or credentials are published here. No application release is available yet.
-
-## Maintainer-only validation
-Actions → Windows validation → Run workflow on main. Enter the exact 40-character trusted source commit SHA. The workflow is restricted to the repository owner and does not publish artifacts or releases. The private repository read token is stored as SOURCE_READ_TOKEN in Actions secrets. Do not paste it into a workflow or log.
-
-Release packaging and in-app update manifests will be added after application acceptance.
+## Maintainer validation
+Trusted maintainers with write access to this repository may request validation by changing only ci/source-sha.txt on main to an exact, reviewed private NovelForge commit SHA. A push to this file triggers Windows validation; no other push, pull request, fork or schedule triggers the job. Manual owner-only workflow_dispatch remains available. Protect main from untrusted writes. Never use a SHA from an untrusted contribution. The private read token SOURCE_READ_TOKEN is used solely for source checkout; do not disclose it. No private build logs, artifacts or releases are published by this workflow.
