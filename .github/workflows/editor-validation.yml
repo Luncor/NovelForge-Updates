@@ -128,6 +128,35 @@ jobs:
           }
           $engineProject = 'upstream/tests/AvaloniaRichEditor.Tests/AvaloniaRichEditor.Tests.csproj'
           $engineOk = Invoke-Suite $engineProject 'Engine' ''
+          # Report only a numeric locator, resolved against the exact private source tree.
+          # Test identity, source paths, messages, and stack traces stay in runner memory.
+          function Write-PrivateFailureLocator {
+            $trx = Join-Path $scratch 'Engine/result.trx'
+            if (-not (Test-Path -LiteralPath $trx)) { Write-Host 'NFD000'; return }
+            try {
+              [xml]$doc = Get-Content -LiteralPath $trx -Raw
+              [string[]]$sources = @(git ls-files -- 'upstream/tests/AvaloniaRichEditor.Tests/' | Where-Object { $_ -clike '*.cs' })
+              if ($LASTEXITCODE -ne 0 -or !$sources.Length) { Write-Host 'NFD000'; return }
+              [Array]::Sort($sources, [StringComparer]::Ordinal)
+              foreach ($result in $doc.SelectNodes("//*[local-name()='UnitTestResult' and @outcome='Failed']")) {
+                $trace = $result.SelectSingleNode(".//*[local-name()='StackTrace']")
+                if ($null -eq $trace) { Write-Host 'NFD000'; continue }
+                $frames = [regex]::Matches($trace.InnerText.Replace('\', '/'), '/(upstream/tests/AvaloniaRichEditor\.Tests/[^\r\n:]+\.cs):line ([1-9][0-9]{0,5})\b')
+                $found = $false
+                foreach ($frame in $frames) {
+                  $index = [Array]::IndexOf($sources, [string]$frame.Groups[1].Value)
+                  if ($index -lt 0) { continue }
+                  $locator = "NFD$($index + 1).$([int]$frame.Groups[2].Value)"
+                  Write-Host $locator
+                  $locator >> $env:GITHUB_STEP_SUMMARY
+                  $found = $true
+                  break
+                }
+                if (-not $found) { Write-Host 'NFD000' }
+              }
+            } catch { Write-Host 'NFD000' }
+          }
+          if (-not $engineOk) { Write-PrivateFailureLocator }
           $integrationOk = Invoke-Suite 'tests/ForgeRichEditor.IntegrationTests/ForgeRichEditor.IntegrationTests.csproj' 'Integration' 'Category!=Performance'
           if (-not $engineOk -and (Test-Path -LiteralPath (Join-Path $scratch 'Engine/result.trx'))) {
             Push-Location -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'private-editor-baseline')
