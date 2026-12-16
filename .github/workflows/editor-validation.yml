@@ -58,47 +58,7 @@ jobs:
           New-Item -ItemType Directory -Path $scratch -Force | Out-Null
           $env:NUGET_PACKAGES = Join-Path $scratch 'packages'
           $sdk = $env:EDITOR_SDK_VERSION
-          if ($sdk -cnotmatch '^10\.0\.\d+
-          function Invoke-Suite($project, $label, $filter) {
-            $resultDir = Join-Path $scratch $label
-            New-Item -ItemType Directory -Path $resultDir -Force | Out-Null
-            $log = Join-Path $resultDir 'private.log'
-            $argsList = @('test', $project, '-c', 'Release', '--disable-build-servers', '--logger', 'trx;LogFileName=result.trx', '--results-directory', $resultDir)
-            if ($filter) { $argsList += @('--filter', $filter) }
-            & dotnet @argsList *> $log
-            $exit = $LASTEXITCODE
-            if ($exit -ne 0) {
-              $codes = foreach ($line in Get-Content -LiteralPath $log) {
-                if ($line -match '(?i)\b(?:error|warning)\s+((?:CS|CA|NU|MSB|NETSDK|AVLN|IL|AD|RS)\d{3,5})\b') { $Matches[1].ToUpperInvariant() }
-              }
-              $codes | Sort-Object -Unique | Select-Object -First 30 | ForEach-Object { Write-Host "Diagnostic: $_" }
-            }
-            $trx = Join-Path $resultDir 'result.trx'
-            if (Test-Path -LiteralPath $trx) {
-              [xml]$doc = Get-Content -LiteralPath $trx -Raw
-              $counters = $doc.SelectSingleNode("//*[local-name()='Counters']")
-              if ($null -eq $counters) { throw 'Missing test counters.' }
-              $passed = [int]$counters.passed
-              $failed = [int]$counters.failed
-              $total = [int]$counters.total
-              Write-Host "$label total=$total passed=$passed failed=$failed"
-              "$label total=$total passed=$passed failed=$failed" >> $env:GITHUB_STEP_SUMMARY
-              if ($exit -ne 0 -or $passed -le 0 -or $failed -ne 0) { throw 'Editor suite failed.' }
-            } else { throw 'Editor build or test failed before results were generated.' }
-          }
-          Invoke-Suite 'upstream/tests/AvaloniaRichEditor.Tests/AvaloniaRichEditor.Tests.csproj' 'Engine' ''
-          Invoke-Suite 'tests/ForgeRichEditor.IntegrationTests/ForgeRichEditor.IntegrationTests.csproj' 'Integration' 'Category!=Performance'
-      - name: Remove private working files
-        if: always()
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          & dotnet build-server shutdown *> $null
-          Get-Process -Name dotnet,VBCSCompiler,MSBuild -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-          foreach ($path in @((Join-Path $env:GITHUB_WORKSPACE 'private-editor'),(Join-Path $env:RUNNER_TEMP 'nf-editor-validation'))) {
-            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
-          }
-) { throw 'Expected exact .NET 10 SDK version.' }
+          if ($sdk -cnotmatch '^10\.0\.\d+$') { throw 'Expected exact .NET 10 SDK version.' }
           if (Test-Path -LiteralPath global.json) { throw 'Unexpected existing SDK pin; review required.' }
           @{ sdk = @{ version = $sdk; rollForward = 'disable'; allowPrerelease = $false } } | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath global.json -Encoding utf8
           $version = & dotnet --version 2>&1
