@@ -44,6 +44,16 @@ jobs:
           fetch-depth: 1
           path: private-editor
           submodules: false
+      - name: Checkout trusted editor baseline
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Luncor/ForgeRichEditor
+          ref: a4edc31e1b094f17bf85ff9d182fb4619930392f
+          token: ${{ secrets.FORGE_SOURCE_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: private-editor-baseline
+          submodules: false
       - name: Validate editor test suites
         shell: pwsh
         working-directory: private-editor
@@ -59,10 +69,13 @@ jobs:
           $env:NUGET_PACKAGES = Join-Path $scratch 'packages'
           $sdk = $env:EDITOR_SDK_VERSION
           if ($sdk -cnotmatch '^10\.0\.\d+$') { throw 'Expected exact .NET 10 SDK version.' }
-          if (Test-Path -LiteralPath global.json) { throw 'Unexpected existing SDK pin; review required.' }
-          @{ sdk = @{ version = $sdk; rollForward = 'disable'; allowPrerelease = $false } } | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath global.json -Encoding utf8
-          $version = & dotnet --version 2>&1
-          if ($LASTEXITCODE -ne 0 -or ("$version").Trim() -cne $sdk) { throw '.NET 10 SDK selection failed.' }
+          function Select-ExactSdk {
+            if (Test-Path -LiteralPath global.json) { throw 'Unexpected existing SDK pin; review required.' }
+            @{ sdk = @{ version = $sdk; rollForward = 'disable'; allowPrerelease = $false } } | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath global.json -Encoding utf8
+            $version = & dotnet --version 2>&1
+            if ($LASTEXITCODE -ne 0 -or ("$version").Trim() -cne $sdk) { throw '.NET 10 SDK selection failed.' }
+          }
+          Select-ExactSdk
           Write-Host "Selected SDK: $sdk"
           function Invoke-Suite($project, $label, $filter) {
             $resultDir = Join-Path $scratch $label
@@ -80,19 +93,67 @@ jobs:
             }
             $trx = Join-Path $resultDir 'result.trx'
             if (Test-Path -LiteralPath $trx) {
-              [xml]$doc = Get-Content -LiteralPath $trx -Raw
+              try { [xml]$doc = Get-Content -LiteralPath $trx -Raw } catch { throw 'Private test result could not be read.' }
               $counters = $doc.SelectSingleNode("//*[local-name()='Counters']")
-              if ($null -eq $counters) { throw 'Missing test counters.' }
+              if ($null -eq $counters) { return $false }
               $passed = [int]$counters.passed
               $failed = [int]$counters.failed
               $total = [int]$counters.total
               Write-Host "$label total=$total passed=$passed failed=$failed"
               "$label total=$total passed=$passed failed=$failed" >> $env:GITHUB_STEP_SUMMARY
-              if ($exit -ne 0 -or $passed -le 0 -or $failed -ne 0) { throw 'Editor suite failed.' }
-            } else { throw 'Editor build or test failed before results were generated.' }
+              return ($exit -eq 0 -and $passed -gt 0 -and $failed -eq 0)
+            }
+            Write-Host "$label produced no test results."
+            return $false
           }
-          Invoke-Suite 'upstream/tests/AvaloniaRichEditor.Tests/AvaloniaRichEditor.Tests.csproj' 'Engine' ''
-          Invoke-Suite 'tests/ForgeRichEditor.IntegrationTests/ForgeRichEditor.IntegrationTests.csproj' 'Integration' 'Category!=Performance'
+          function Get-FailedCases($label) {
+            $trx = Join-Path (Join-Path $scratch $label) 'result.trx'
+            if (-not (Test-Path -LiteralPath $trx)) { return }
+            try { [xml]$doc = Get-Content -LiteralPath $trx -Raw } catch { throw 'Private test result could not be read.' }
+            $definitions = @{}
+            foreach ($test in $doc.SelectNodes("//*[local-name()='UnitTest']")) {
+              $method = $test.SelectSingleNode("./*[local-name()='TestMethod']")
+              if ($null -ne $method) {
+                $definitions[$test.GetAttribute('id')] = $method.GetAttribute('className') + '|' + $method.GetAttribute('name')
+              }
+            }
+            foreach ($result in $doc.SelectNodes("//*[local-name()='UnitTestResult' and @outcome='Failed']")) {
+              $id = $result.GetAttribute('testId')
+              $name = $result.GetAttribute('testName')
+              if (-not $definitions.ContainsKey($id) -or [string]::IsNullOrEmpty($name)) {
+                throw 'Private failure comparison lacks stable test identity.'
+              }
+              $definitions[$id] + '|' + $name
+            }
+          }
+          $engineProject = 'upstream/tests/AvaloniaRichEditor.Tests/AvaloniaRichEditor.Tests.csproj'
+          $engineOk = Invoke-Suite $engineProject 'Engine' ''
+          $integrationOk = Invoke-Suite 'tests/ForgeRichEditor.IntegrationTests/ForgeRichEditor.IntegrationTests.csproj' 'Integration' 'Category!=Performance'
+          if (-not $engineOk -and (Test-Path -LiteralPath (Join-Path $scratch 'Engine/result.trx'))) {
+            Push-Location -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'private-editor-baseline')
+            try {
+              Select-ExactSdk
+              $baselineOk = Invoke-Suite $engineProject 'BaselineEngine' ''
+            } finally { Pop-Location }
+            if (Test-Path -LiteralPath (Join-Path $scratch 'BaselineEngine/result.trx')) {
+              $candidate = @(Get-FailedCases 'Engine')
+              $baseline = @(Get-FailedCases 'BaselineEngine')
+              $counts = [System.Collections.Generic.Dictionary[string,int]]::new([StringComparer]::Ordinal)
+              foreach ($key in $baseline) {
+                if ($counts.ContainsKey($key)) { $counts[$key]++ } else { $counts[$key] = 1 }
+              }
+              $shared = 0
+              foreach ($key in $candidate) {
+                if ($counts.ContainsKey($key) -and $counts[$key] -gt 0) { $counts[$key]--; $shared++ }
+              }
+              $candidateOnly = $candidate.Count - $shared
+              $baselineOnly = $baseline.Count - $shared
+              $report = "Engine failure comparison: shared=$shared candidate_only=$candidateOnly baseline_only=$baselineOnly baseline_passed=$baselineOk"
+              Write-Host $report
+              $report >> $env:GITHUB_STEP_SUMMARY
+            } else { Write-Host 'Engine failure comparison unavailable.' }
+          }
+          if (-not $engineOk -or -not $integrationOk) { throw 'Editor validation did not pass.' }
       - name: Remove private working files
         if: always()
         shell: pwsh
@@ -100,6 +161,6 @@ jobs:
           $ErrorActionPreference = 'Stop'
           & dotnet build-server shutdown *> $null
           Get-Process -Name dotnet,VBCSCompiler,MSBuild -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-          foreach ($path in @((Join-Path $env:GITHUB_WORKSPACE 'private-editor'),(Join-Path $env:RUNNER_TEMP 'nf-editor-validation'))) {
+          foreach ($path in @((Join-Path $env:GITHUB_WORKSPACE 'private-editor'),(Join-Path $env:GITHUB_WORKSPACE 'private-editor-baseline'),(Join-Path $env:RUNNER_TEMP 'nf-editor-validation'))) {
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
           }
