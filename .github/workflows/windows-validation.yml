@@ -55,6 +55,40 @@ jobs:
           fetch-depth: 1
           path: private-source
           submodules: false
+      - name: Checkout pinned private editor
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Luncor/ForgeRichEditor
+          ref: a4edc31e1b094f17bf85ff9d182fb4619930392f
+          token: ${{ secrets.FORGE_SOURCE_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: private-editor
+          submodules: false
+      - name: Prepare isolated editor dependency feed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $feed = Join-Path $env:RUNNER_TEMP 'nf-forge-feed'
+          $cache = Join-Path $env:RUNNER_TEMP 'nf-nuget'
+          $env:NUGET_PACKAGES = $cache
+          $log = Join-Path $env:RUNNER_TEMP 'nf-editor.log'
+          try {
+            & pwsh -NoProfile -File private-source/scripts/Build-ForgeEditorFeed.ps1 -EditorSource private-editor -FeedRoot $feed *> $log
+            if ($LASTEXITCODE -ne 0) { throw 'Pinned editor package preparation failed.' }
+            $escaped = [System.Security.SecurityElement]::Escape($feed)
+            @"
+          <configuration>
+            <packageSources><clear/><add key="forge" value="$escaped"/><add key="nuget" value="https://api.nuget.org/v3/index.json"/></packageSources>
+            <packageSourceMapping><packageSource key="forge"><package pattern="ForgeRichEditor.*"/></packageSource><packageSource key="nuget"><package pattern="*"/></packageSource></packageSourceMapping>
+          </configuration>
+          "@ | Set-Content -LiteralPath private-source/NuGet.Config -Encoding utf8
+            "NF_FORGE_FEED=$feed" >> $env:GITHUB_ENV
+            "NUGET_PACKAGES=$cache" >> $env:GITHUB_ENV
+            Write-Host 'Pinned editor dependency feed prepared.'
+          } finally {
+            if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
+          }
       - name: Verify SDK and build
         id: build
         working-directory: private-source
@@ -137,6 +171,9 @@ jobs:
           foreach ($name in @('nf-build.log','nf-checks.log','nf-preview.log')) {
             $path = Join-Path $env:RUNNER_TEMP $name
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+          }
+          foreach ($path in @((Join-Path $env:GITHUB_WORKSPACE 'private-editor'),(Join-Path $env:RUNNER_TEMP 'nf-forge-feed'),(Join-Path $env:RUNNER_TEMP 'nf-nuget'))) {
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
           }
           $source = Join-Path $env:GITHUB_WORKSPACE 'private-source'
           for ($attempt = 1; $attempt -le 4; $attempt++) {
