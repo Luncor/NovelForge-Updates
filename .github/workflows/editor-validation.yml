@@ -1,0 +1,90 @@
+name: Shared editor validation
+on:
+  push:
+    branches: [main]
+    paths: ['ci/editor-source-sha.txt']
+permissions:
+  contents: read
+concurrency:
+  group: novel-forge-editor-validation
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.repository == 'Luncor/NovelForge-Updates' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Checkout public build request
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          path: build-request
+      - name: Validate editor reference
+        id: source
+        shell: pwsh
+        run: |
+          $sha = (Get-Content -LiteralPath 'build-request/ci/editor-source-sha.txt' -Raw).Trim()
+          if ($sha -cnotmatch '^[0-9a-fA-F]{40}$') { throw 'Exact 40-character commit SHA required.' }
+          "sha=$sha" >> $env:GITHUB_OUTPUT
+          "Editor source: $sha" >> $env:GITHUB_STEP_SUMMARY
+      - name: Checkout trusted private editor
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Luncor/ForgeRichEditor
+          ref: ${{ steps.source.outputs.sha }}
+          token: ${{ secrets.FORGE_SOURCE_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: private-editor
+          submodules: false
+      - name: Validate editor test suites
+        shell: pwsh
+        working-directory: private-editor
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $scratch = Join-Path $env:RUNNER_TEMP 'nf-editor-validation'
+          New-Item -ItemType Directory -Path $scratch -Force | Out-Null
+          $env:NUGET_PACKAGES = Join-Path $scratch 'packages'
+          $version = & dotnet --version 2>&1
+          if ($LASTEXITCODE -ne 0 -or "$version" -notmatch '^10\.') { throw '.NET 10 SDK unavailable.' }
+          function Invoke-Suite($project, $label, $filter) {
+            $resultDir = Join-Path $scratch $label
+            New-Item -ItemType Directory -Path $resultDir -Force | Out-Null
+            $log = Join-Path $resultDir 'private.log'
+            $argsList = @('test', $project, '-c', 'Release', '--disable-build-servers', '--logger', 'trx;LogFileName=result.trx', '--results-directory', $resultDir)
+            if ($filter) { $argsList += @('--filter', $filter) }
+            & dotnet @argsList *> $log
+            $exit = $LASTEXITCODE
+            if ($exit -ne 0) {
+              $codes = foreach ($line in Get-Content -LiteralPath $log) {
+                if ($line -match '(?i)\b(?:error|warning)\s+((?:CS|CA|NU|MSB|NETSDK|AVLN|IL|AD|RS)\d{3,5})\b') { $Matches[1].ToUpperInvariant() }
+              }
+              $codes | Sort-Object -Unique | Select-Object -First 30 | ForEach-Object { Write-Host "Diagnostic: $_" }
+            }
+            $trx = Join-Path $resultDir 'result.trx'
+            if (Test-Path -LiteralPath $trx) {
+              [xml]$doc = Get-Content -LiteralPath $trx -Raw
+              $counters = $doc.SelectSingleNode("//*[local-name()='Counters']")
+              if ($null -eq $counters) { throw 'Missing test counters.' }
+              $passed = [int]$counters.passed
+              $failed = [int]$counters.failed
+              $total = [int]$counters.total
+              Write-Host "$label total=$total passed=$passed failed=$failed"
+              "$label total=$total passed=$passed failed=$failed" >> $env:GITHUB_STEP_SUMMARY
+              if ($exit -ne 0 -or $passed -le 0 -or $failed -ne 0) { throw 'Editor suite failed.' }
+            } else { throw 'Editor build or test failed before results were generated.' }
+          }
+          Invoke-Suite 'upstream/tests/AvaloniaRichEditor.Tests/AvaloniaRichEditor.Tests.csproj' 'Engine' ''
+          Invoke-Suite 'tests/ForgeRichEditor.IntegrationTests/ForgeRichEditor.IntegrationTests.csproj' 'Integration' 'Category!=Performance'
+      - name: Remove private working files
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & dotnet build-server shutdown *> $null
+          Get-Process -Name dotnet,VBCSCompiler,MSBuild -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          foreach ($path in @((Join-Path $env:GITHUB_WORKSPACE 'private-editor'),(Join-Path $env:RUNNER_TEMP 'nf-editor-validation'))) {
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+          }
