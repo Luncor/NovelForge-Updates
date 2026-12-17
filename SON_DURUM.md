@@ -1,13 +1,13 @@
 # Son doğrulama durumu
 
-Otomatik kayıt: 2026-12-17 22:13:56 UTC
+Otomatik kayıt: 2026-12-17 22:43:44 UTC
 
-- Kaynak SHA: `85c3a4a8bb9e0eb59432468cfd0cd632a6996152`
-- Doğrulama: failure
+- Kaynak SHA: `a503efc8b15570c5da56425865bf19af70616145`
+- Doğrulama: success
 - Derleme: success
 - Testler: success
-- Portable paket denetimi: failure
+- Portable paket denetimi: success
 - Temizlik: success
-- Run: [#74 / attempt 1](https://github.com/Luncor/NovelForge-Updates/actions/runs/50170080948)
+- Run: [#75 / attempt 1](https://github.com/Luncor/NovelForge-Updates/actions/runs/50175438741)
 
 Bu kayıt yalnız ilgili SHA içindir; fiziksel kabul veya yayın onayı değildir. Güncel Actions sonucu önceliklidir.
