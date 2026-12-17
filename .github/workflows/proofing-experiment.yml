@@ -12,7 +12,7 @@ jobs:
   evaluate:
     if: github.repository == 'Luncor/NovelForge-Updates' && github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: windows-2025
-    timeout-minutes: 40
+    timeout-minutes: 50
     steps:
       - name: Checkout request
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -47,7 +47,7 @@ jobs:
           $scratch = Join-Path $env:RUNNER_TEMP 'nf-proofing-experiment'
           New-Item -ItemType Directory -Path $scratch -Force | Out-Null
           $source = 'private-experiment/experiments/proofing-engine-evaluation'
-          foreach ($name in @('Cargo.toml','fixtures.json','src')) {
+          foreach ($name in @('Cargo.toml','fixtures.json','fixtures-v2.json','src')) {
             Copy-Item -LiteralPath (Join-Path $source $name) -Destination $scratch -Recurse
           }
           Remove-Item -LiteralPath 'private-experiment' -Recurse -Force
@@ -72,14 +72,14 @@ jobs:
             $codes | Sort-Object -Unique | ForEach-Object { Write-Host "Rust diagnostic: $_" }
             throw 'Candidate compile failed; no benchmark result.'
           }
-          foreach ($lang in @('tr','en')) {
+          foreach ($lang in @('tr','tr-experimental','en')) {
             $log = "run-$lang-private.log"
             & (Join-Path $env:CARGO_TARGET_DIR 'release/forge-proofing-evaluation.exe') $lang *> $log
             $exit = $LASTEXITCODE
             $metrics = @(Get-Content -LiteralPath $log | Where-Object { $_ -cmatch '^METRIC( [a-z][a-z0-9_]*=[0-9]+)+$' })
             if ($exit -ne 0 -or $metrics.Count -ne 1) { throw "Candidate $lang did not produce valid metrics." }
-            $cases = @(Get-Content -LiteralPath $log | Where-Object { $_ -cmatch '^CASE (TR|EN)[0-9]{2} findings=[0-9]+ elapsed_us=[0-9]+$' })
-            $expected = if ($lang -eq 'tr') {17} else {15}
+            $cases = @(Get-Content -LiteralPath $log | Where-Object { $_ -cmatch '^CASE (TR|EN)[0-9]{2,3} findings=[0-9]+ spelling=[0-9]+ grammar=[0-9]+ style=[0-9]+ matched=[0-9]+ elapsed_us=[0-9]+$' })
+            $expected = if ($lang -eq 'en') {106} else {108}
             if ($cases.Count -ne $expected) { throw "Candidate $lang fixture count mismatch." }
             foreach ($line in $cases) { Write-Host $line }
             Write-Host "$lang $($metrics[0])"
@@ -92,3 +92,112 @@ jobs:
           $scratch = Join-Path $env:RUNNER_TEMP 'nf-proofing-experiment'
           if (Test-Path -LiteralPath $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force }
           if (Test-Path -LiteralPath 'private-experiment') { Remove-Item -LiteralPath 'private-experiment' -Recurse -Force }
+  hunspell-baseline:
+    if: github.repository == 'Luncor/NovelForge-Updates' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Checkout request
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          path: build-request
+      - name: Verify exact reference
+        id: source
+        shell: pwsh
+        run: |
+          $sha = (Get-Content -LiteralPath 'build-request/ci/proofing-experiment-sha.txt' -Raw).Trim()
+          if ($sha -cnotmatch '^[0-9a-fA-F]{40}$') { throw 'Exact SHA required.' }
+          "sha=$sha" >> $env:GITHUB_OUTPUT
+      - name: Prepare .NET 10 SDK
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.x'
+          cache: false
+      - name: Checkout isolated benchmark
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Luncor/ForgeRichEditor
+          ref: ${{ steps.source.outputs.sha }}
+          token: ${{ secrets.FORGE_SOURCE_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+          sparse-checkout: experiments/proofing-engine-evaluation
+          path: private-experiment
+      - name: Checkout exact Scenario Forge dictionary assets
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Luncor/ScenarioForge
+          ref: c00f11c55e7d5c07a7bea415172a99c744edbae5
+          token: ${{ secrets.FORGE_SOURCE_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+          sparse-checkout: src/ScenarioForge/Assets/Dictionaries
+          path: private-dictionaries
+      - name: Prepare isolated baseline inputs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scratch = Join-Path $env:RUNNER_TEMP 'nf-proofing-baseline'
+          New-Item -ItemType Directory -Path $scratch -Force | Out-Null
+          $dict = Join-Path $scratch 'dictionaries'
+          New-Item -ItemType Directory -Path $dict -Force | Out-Null
+          Copy-Item -LiteralPath 'private-experiment/experiments/proofing-engine-evaluation/baseline' -Destination $scratch -Recurse
+          Copy-Item -LiteralPath 'private-experiment/experiments/proofing-engine-evaluation/fixtures-v2.json' -Destination $scratch
+          foreach ($name in @('en_US.aff','en_US.dic')) {
+            Copy-Item -LiteralPath "private-dictionaries/src/ScenarioForge/Assets/Dictionaries/$name" -Destination $dict
+          }
+          Remove-Item -LiteralPath 'private-experiment' -Recurse -Force
+          Remove-Item -LiteralPath 'private-dictionaries' -Recurse -Force
+          $rev = '7302eca5f3652fe7ae3d3ec06c44697c97342b4e'
+          foreach ($name in @('tr_TR.aff','tr_TR.dic')) {
+            $path = Join-Path $dict $name
+            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/tdd-ai/hunspell-tr/$rev/$name" -OutFile $path -TimeoutSec 300
+            $len = (Get-Item -LiteralPath $path).Length
+            if ($len -le 0 -or $len -gt 64MB) { throw 'Invalid dictionary size.' }
+          }
+          $aff = Get-Content -LiteralPath (Join-Path $dict 'tr_TR.aff') -TotalCount 2
+          if ($aff[0].Trim() -ne 'LANG tr_TR' -or $aff[1].Trim() -ne 'SET UTF-8') { throw 'Invalid Turkish affix header.' }
+          $count = 0
+          if (-not [int]::TryParse((Get-Content -LiteralPath (Join-Path $dict 'tr_TR.dic') -TotalCount 1).Trim(),[ref]$count) -or $count -le 1000) { throw 'Invalid Turkish word count.' }
+      - name: Measure Hunspell spelling baseline
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $scratch = Join-Path $env:RUNNER_TEMP 'nf-proofing-baseline'
+          Set-Location -LiteralPath $scratch
+          $env:NUGET_PACKAGES = Join-Path $scratch 'packages'
+          $env:DOTNET_NOLOGO = 'true'
+          & dotnet build baseline/Baseline.csproj -c Release -o out *> 'compile-private.log'
+          if ($LASTEXITCODE -ne 0) {
+            $codes = foreach ($line in Get-Content -LiteralPath 'compile-private.log') {
+              if ($line -match '\b(?:error|warning)\s+((?:CS|CA|NU|MSB|NETSDK)\d{3,5})\b') { $Matches[1] }
+            }
+            $codes | Sort-Object -Unique | ForEach-Object { Write-Host "Baseline diagnostic: $_" }
+            throw 'Baseline compile failed.'
+          }
+          foreach ($lang in @('tr','en')) {
+            $log = "baseline-$lang-private.log"
+            & dotnet out/Baseline.dll $lang fixtures-v2.json dictionaries *> $log
+            $exit = $LASTEXITCODE
+            $metrics = @(Get-Content -LiteralPath $log | Where-Object { $_ -cmatch '^BASEMETRIC( [a-z][a-z0-9_]*=[0-9]+)+$' })
+            $cases = @(Get-Content -LiteralPath $log | Where-Object { $_ -cmatch '^BASECASE (TR|EN)[0-9]{2,3} findings=[0-9]+ matched=[0-9]+ elapsed_us=[0-9]+$' })
+            $expected = if ($lang -eq 'en') {106} else {108}
+            if ($exit -ne 0 -or $metrics.Count -ne 1 -or $cases.Count -ne $expected) { throw "Baseline $lang invalid result." }
+            foreach ($line in $cases) { Write-Host $line }
+            Write-Host "$lang $($metrics[0])"
+            "$lang $($metrics[0])" >> $env:GITHUB_STEP_SUMMARY
+          }
+      - name: Remove isolated baseline files
+        if: always()
+        shell: pwsh
+        run: |
+          $scratch = Join-Path $env:RUNNER_TEMP 'nf-proofing-baseline'
+          if (Test-Path -LiteralPath $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force }
+          foreach ($path in @('private-experiment','private-dictionaries')) {
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+          }
