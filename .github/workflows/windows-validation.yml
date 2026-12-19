@@ -101,7 +101,7 @@ jobs:
           $log = Join-Path $env:RUNNER_TEMP 'nf-approved-launcher-proof.log'
           & pwsh -NoProfile -File private-source/tools/Test-ApprovedLauncherWindow.ps1 -Archive $env:NF_APPROVED_LAUNCHER_ARCHIVE -OutputRoot $root *> $log
           $result = $LASTEXITCODE
-          Get-Content -LiteralPath $log | Where-Object { $_ -cmatch '^NF_LAUNCH_(PROOF: 0[1-6]|ERROR: (0[1-9]|1[0-2])|LOCATION: [0-9A-F]{12})$' } | Select-Object -Unique -First 30 | ForEach-Object { Write-Host $_ }
+          Get-Content -LiteralPath $log | Where-Object { $_ -cmatch '^NF_LAUNCH_(PROOF: 0[1-6]|ERROR: (0[1-9]|1[0-2])|LOCATION: [0-9A-F]{12}|FRAMEWORK: (System|Avalonia)\.[A-Za-z0-9_.]+Exception|HRESULT: [0-9A-F]{8})$' } | Select-Object -Unique -First 30 | ForEach-Object { Write-Host $_ }
           if ($result -ne 0) {
             Get-Content -LiteralPath $log | ForEach-Object { if ($_ -match '\b(?:error|warning)\s+((?:CS|CA|NU|MSB|NETSDK|AVLN|IL|AD)\d{3,5})\b') { $Matches[1].ToUpperInvariant() } } | Sort-Object -Unique | ForEach-Object { Write-Host "Launcher diagnostic: $_" }
             throw 'Approved real setup window proof failed.'
