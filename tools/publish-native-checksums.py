@@ -52,7 +52,7 @@ def request(path):
     if data["approval"] == "first-physical-test":
         require(data["previousVersion"] is None, "First release cannot replace a live channel")
     elif data["approval"] == "repair-physical-test":
-        require(data["previousVersion"] == "0.1.0" and data["version"] == "0.1.1", "Repair test must be the successor of the failed first test")
+        require(data["previousVersion"] == "0.1.0" and data["version"] in ("0.1.1", "0.1.2"), "Repair test must retain the original stable channel")
     elif data["approval"] == "accepted-update":
         require(version_tuple(data["version"]) > version_tuple(data["previousVersion"]), "Update must be newer")
     else:
