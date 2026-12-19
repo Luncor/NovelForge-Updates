@@ -57,38 +57,34 @@ jobs:
           persist-credentials: false
           fetch-depth: 1
           path: private-editor
-      - name: Retrieve previously approved artwork (read only)
+      - name: Checkout private approved artwork input
+        if: steps.request.outputs.first == 'true'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Luncor/NovelForge
+          ref: 6dd922b20a93582d4ccd889bd26c2949e4c34d16
+          token: ${{ secrets.SOURCE_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: release-inputs
+          path: private-artwork
+      - name: Verify approved artwork archive
         if: steps.request.outputs.first == 'true'
         shell: pwsh
-        env:
-          SOURCE_READ: ${{ secrets.SOURCE_READ_TOKEN }}
-          FORGE_READ: ${{ secrets.FORGE_SOURCE_READ_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
           $archive = Join-Path $env:RUNNER_TEMP 'nf-approved-art.zip'
-          $partDir = Join-Path $env:RUNNER_TEMP 'nf-artwork-parts'
-          [void][IO.Directory]::CreateDirectory($partDir)
-          $success = $false
-          foreach ($token in @($env:SOURCE_READ, $env:FORGE_READ)) {
-            if ([string]::IsNullOrWhiteSpace($token)) { continue }
-            try {
-              foreach ($part in @('artwork-v6.part1','artwork-v6.part2')) {
-                $uri = 'https://api.github.com/repos/Luncor/ScenarioForge/contents/release-inputs/' + $part + '?ref=c00f11c55e7d5c07a7bea415172a99c744edbae5'
-                Invoke-WebRequest -Uri $uri -Headers @{Authorization="Bearer $token";Accept='application/vnd.github.raw+json'} -OutFile (Join-Path $partDir $part)
-              }
-              $stream = [IO.File]::Open($archive, [IO.FileMode]::Create)
-              try {
-                foreach ($part in @('artwork-v6.part1','artwork-v6.part2')) {
-                  $inputStream = [IO.File]::OpenRead((Join-Path $partDir $part))
-                  try { $inputStream.CopyTo($stream) } finally { $inputStream.Dispose() }
-                }
-              } finally { $stream.Dispose() }
-              if ((Get-Item -LiteralPath $archive).Length -ne 39585228 -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne '1C9DF462466DFEEE963B754D1464A0321AAEF5FECF58D95C4AC1F507B8BD4501') { throw 'Artwork hash mismatch.' }
-              $success = $true
-              break
-            } catch { }
-          }
-          if (-not $success) { throw 'Approved artwork could not be read with existing repository read access.' }
+          $parts = @(Get-ChildItem -LiteralPath private-artwork/release-inputs -File -Filter 'artwork-v6.part*' | Sort-Object Name)
+          if ($parts.Count -ne 52) { throw 'Approved artwork parts missing.' }
+          $stream = [IO.File]::Open($archive, [IO.FileMode]::CreateNew)
+          try {
+            for ($i = 0; $i -lt $parts.Count; $i++) {
+              if ($parts[$i].Name -cne ('artwork-v6.part{0:000}' -f $i)) { throw 'Artwork part order invalid.' }
+              $inputStream = [IO.File]::OpenRead($parts[$i].FullName)
+              try { $inputStream.CopyTo($stream) } finally { $inputStream.Dispose() }
+            }
+          } finally { $stream.Dispose() }
+          if ((Get-Item -LiteralPath $archive).Length -ne 39585228 -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne '1C9DF462466DFEEE963B754D1464A0321AAEF5FECF58D95C4AC1F507B8BD4501') { throw 'Artwork hash mismatch.' }
           Write-Host 'Approved artwork verified.'
       - name: Build approved Windows release and run isolated readiness proof
         shell: pwsh
@@ -170,7 +166,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           & dotnet build-server shutdown *> $null
-          foreach ($name in @('private-source','private-editor')) {
+          foreach ($name in @('private-source','private-editor','private-artwork')) {
             if (Test-Path -LiteralPath $name) { Remove-Item -LiteralPath $name -Recurse -Force }
           }
           foreach ($name in @('nf-release-feed','nf-release-cache','nf-release-stage','nf-bootstrap-stage','nf-release-delivery','nf-prior-release','nf-artwork-parts','nf-approved-art.zip','nf-release-nuget.config','nf-release-private.log')) {
