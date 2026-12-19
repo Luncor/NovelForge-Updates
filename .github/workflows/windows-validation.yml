@@ -103,6 +103,21 @@ jobs:
           $result = $LASTEXITCODE
           Get-Content -LiteralPath $log | Where-Object { $_ -cmatch '^NF_LAUNCH_(PROOF: 0[1-6]|ERROR: (0[1-9]|1[0-2])|LOCATION: [0-9A-F]{12}|FRAMEWORK: (System|Avalonia)\.[A-Za-z0-9_.]+Exception|HRESULT: [0-9A-F]{8})$' } | Select-Object -Unique -First 30 | ForEach-Object { Write-Host $_ }
           if ($result -ne 0) {
+            $stderr = Join-Path $root 'stderr.txt'
+            if (Test-Path -LiteralPath $stderr) {
+              $failure = Get-Content -LiteralPath $stderr -Raw
+              if ($failure) {
+                foreach ($match in [regex]::Matches($failure, 'at ((?:Avalonia|System|SkiaSharp|HarfBuzzSharp)\.[A-Za-z0-9_+.<>]+)\(')) {
+                  Write-Host ('Framework frame: ' + $match.Groups[1].Value)
+                }
+                if ($failure -match "given key '([^']{1,200})'") {
+                  $key = $Matches[1]
+                  $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($key))).Substring(0,12)
+                  Write-Host "Missing key digest: $hash"
+                  if ($key -match '^(Avalonia|System)\.[A-Za-z0-9_.]+$' -or $key -cin @('Cinzel','Source Serif 4','NovelForge.Launcher','NovelForge','FluentTheme')) { Write-Host "Missing framework key: $key" }
+                }
+              }
+            }
             Get-Content -LiteralPath $log | ForEach-Object { if ($_ -match '\b(?:error|warning)\s+((?:CS|CA|NU|MSB|NETSDK|AVLN|IL|AD)\d{3,5})\b') { $Matches[1].ToUpperInvariant() } } | Sort-Object -Unique | ForEach-Object { Write-Host "Launcher diagnostic: $_" }
             throw 'Approved real setup window proof failed.'
           }
