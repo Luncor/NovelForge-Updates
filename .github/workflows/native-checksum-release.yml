@@ -38,7 +38,7 @@ jobs:
           $r = Get-Content -LiteralPath $request -Raw | ConvertFrom-Json
           "sha=$($r.sourceCommit)" >> $env:GITHUB_OUTPUT
           "version=$($r.version)" >> $env:GITHUB_OUTPUT
-          "first=$($null -eq $r.previousVersion)".ToLowerInvariant() >> $env:GITHUB_OUTPUT
+          "first=$($null -eq $r.previousVersion -or $r.approval -ceq 'repair-physical-test')".ToLowerInvariant() >> $env:GITHUB_OUTPUT
       - name: Checkout exact validated source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

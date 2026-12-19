@@ -51,6 +51,8 @@ def request(path):
     require(type(data["validationRun"]) is int and data["validationRun"] > 0, "Invalid validation run")
     if data["approval"] == "first-physical-test":
         require(data["previousVersion"] is None, "First release cannot replace a live channel")
+    elif data["approval"] == "repair-physical-test":
+        require(data["previousVersion"] == "0.1.0" and data["version"] == "0.1.1", "Repair test must be the successor of the failed first test")
     elif data["approval"] == "accepted-update":
         require(version_tuple(data["version"]) > version_tuple(data["previousVersion"]), "Update must be newer")
     else:
@@ -155,6 +157,8 @@ def verify_previous(req, folder):
     require(immutable.read_bytes() == alias.read_bytes(), "Stable alias differs from immutable release")
     verify_manifest(read_json(immutable), prior)
     bootstrap = download(previous_tag, BOOTSTRAP, version_folder)
+    if req["approval"] == "repair-physical-test":
+        require(hash_file(bootstrap) == "A9E662BF7427453C03BC9424FF91AFBC7DA66B25E14B95BDF5E4AD1A1B187CB1", "Unexpected old bootstrap")
     (folder / BOOTSTRAP).write_bytes(bootstrap.read_bytes())
 
 
@@ -180,18 +184,23 @@ def publish(folder, req):
     files = verify_delivery(folder, req)
     with tempfile.TemporaryDirectory() as td:
         verify_previous(req, Path(td))
-        if req["previousVersion"] is not None:
+        if req["previousVersion"] is not None and req["approval"] != "repair-physical-test":
             require(hash_file(Path(td) / BOOTSTRAP) == hash_file(files[1]), "Updater bootstrap changed")
         tag = "native-v" + req["version"]
         require(SHA.fullmatch(os.environ.get("GITHUB_SHA", "")), "Missing public workflow commit")
         title = "Novel Forge " + req["version"]
         notes = ("First Windows test release; physical acceptance pending." if req["approval"] == "first-physical-test"
                  else "Owner-approved Windows update.")
-        flags = ["--prerelease"] if req["approval"] == "first-physical-test" else []
+        if req["approval"] == "repair-physical-test":
+            notes = "Installer repair test; stable update channel unchanged; physical acceptance pending."
+        flags = ["--prerelease"] if req["approval"] in ("first-physical-test", "repair-physical-test") else []
         gh("release", "create", tag, *(str(p) for p in files), "--repo", REPO, "--target", os.environ["GITHUB_SHA"],
            "--draft", "--latest=false", "--title", title, "--notes", notes, *flags)
         remote_verify(tag, files)
         gh("release", "edit", tag, "--repo", REPO, "--draft=false", "--latest=false")
+        if req["approval"] == "repair-physical-test":
+            print("NF_REPAIR_TEST_PUBLISHED " + req["version"])
+            return
         # Only after the version and all assets are public, move the stable alias.
         if req["previousVersion"] is None:
             gh("release", "create", STABLE, str(files[2]), "--repo", REPO, "--target", os.environ["GITHUB_SHA"],

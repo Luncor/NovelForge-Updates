@@ -65,6 +65,34 @@ jobs:
           fetch-depth: 1
           path: private-editor
           submodules: false
+      - name: Checkout private approved artwork input
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Luncor/NovelForge
+          ref: 6dd922b20a93582d4ccd889bd26c2949e4c34d16
+          token: ${{ secrets.SOURCE_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: release-inputs
+          path: private-artwork
+      - name: Verify approved artwork archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'nf-approved-art.zip'
+          $parts = @(Get-ChildItem -LiteralPath private-artwork/release-inputs -File -Filter 'artwork-v6.part*' | Sort-Object Name)
+          if ($parts.Count -ne 52) { throw 'Approved artwork parts missing.' }
+          $stream = [IO.File]::Open($archive, [IO.FileMode]::CreateNew)
+          try {
+            for ($i = 0; $i -lt $parts.Count; $i++) {
+              if ($parts[$i].Name -cne ('artwork-v6.part{0:000}' -f $i)) { throw 'Artwork part order invalid.' }
+              $inputStream = [IO.File]::OpenRead($parts[$i].FullName)
+              try { $inputStream.CopyTo($stream) } finally { $inputStream.Dispose() }
+            }
+          } finally { $stream.Dispose() }
+          if ((Get-Item -LiteralPath $archive).Length -ne 39585228 -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne '1C9DF462466DFEEE963B754D1464A0321AAEF5FECF58D95C4AC1F507B8BD4501') { throw 'Artwork hash mismatch.' }
+          "NF_APPROVED_LAUNCHER_ARCHIVE=$archive" >> $env:GITHUB_ENV
+          Write-Host 'Approved artwork verified.'
       - name: Prepare isolated editor dependency feed
         shell: pwsh
         run: |
@@ -183,11 +211,11 @@ jobs:
           # This is a dedicated, ephemeral GitHub-hosted Windows runner.
           # Stop remaining dotnet build/restore processes before removing the checkout.
           Get-Process -Name dotnet,VBCSCompiler,MSBuild -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-          foreach ($name in @('nf-build.log','nf-checks.log','nf-preview.log')) {
+          foreach ($name in @('nf-build.log','nf-checks.log','nf-preview.log','nf-approved-art.zip')) {
             $path = Join-Path $env:RUNNER_TEMP $name
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
           }
-          foreach ($path in @((Join-Path $env:GITHUB_WORKSPACE 'private-editor'),(Join-Path $env:RUNNER_TEMP 'nf-forge-feed'),(Join-Path $env:RUNNER_TEMP 'nf-nuget'))) {
+          foreach ($path in @((Join-Path $env:GITHUB_WORKSPACE 'private-editor'),(Join-Path $env:GITHUB_WORKSPACE 'private-artwork'),(Join-Path $env:RUNNER_TEMP 'nf-forge-feed'),(Join-Path $env:RUNNER_TEMP 'nf-nuget'))) {
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
           }
           $source = Join-Path $env:GITHUB_WORKSPACE 'private-source'
