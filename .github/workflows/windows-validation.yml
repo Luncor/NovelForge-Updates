@@ -133,7 +133,13 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $false
           $log = Join-Path $env:RUNNER_TEMP 'nf-checks.log'
           & dotnet run --project tests/NovelForge.Checks -c Release --no-build --no-restore *> $log
-          if ($LASTEXITCODE -ne 0) { throw 'Private checks failed. No private log is published.' }
+          if ($LASTEXITCODE -ne 0) {
+            $allowed = @('NF_CHECK_GATE=01', 'NF_CHECK_GATE=02', 'NF_CHECK_GATE=03')
+            $matched = @(Get-Content -LiteralPath $log | Where-Object { $_ -cin $allowed } | Sort-Object -Unique)
+            if ($matched.Count -eq 0) { Write-Host 'Bootstrap diagnostic: 00' }
+            foreach ($signal in $matched) { Write-Host "Bootstrap diagnostic: $($signal.Substring(14))" }
+            throw 'Private checks failed. No private log is published.'
+          }
           Write-Host 'Bootstrap checks passed.'
       - name: Validate portable preview staging (no upload)
         id: preview
