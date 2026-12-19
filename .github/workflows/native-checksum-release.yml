@@ -1,0 +1,179 @@
+name: Native checksum release
+on:
+  push:
+    branches: [main]
+    paths: ['ci/native-release.json']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: novel-forge-native-release
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.repository == 'Luncor/NovelForge-Updates' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner
+    runs-on: windows-2025
+    timeout-minutes: 35
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Checkout public release request
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          path: release-request
+      - name: Verify release approval and exact successful validation
+        id: request
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $request = Join-Path $PWD 'release-request/ci/native-release.json'
+          $prior = Join-Path $env:RUNNER_TEMP 'nf-prior-release'
+          & python release-request/tools/publish-native-checksums.py prepare $request $prior
+          if ($LASTEXITCODE -ne 0) { throw 'Release approval or validation gate failed.' }
+          $r = Get-Content -LiteralPath $request -Raw | ConvertFrom-Json
+          "sha=$($r.sourceCommit)" >> $env:GITHUB_OUTPUT
+          "version=$($r.version)" >> $env:GITHUB_OUTPUT
+          "first=$($null -eq $r.previousVersion)".ToLowerInvariant() >> $env:GITHUB_OUTPUT
+      - name: Checkout exact validated source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Luncor/NovelForge
+          ref: ${{ steps.request.outputs.sha }}
+          token: ${{ secrets.SOURCE_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: private-source
+      - name: Checkout pinned editor
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Luncor/ForgeRichEditor
+          ref: f702d432bec945c04ffc76776f892e0004e3668b
+          token: ${{ secrets.FORGE_SOURCE_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: private-editor
+      - name: Retrieve previously approved artwork (read only)
+        if: steps.request.outputs.first == 'true'
+        shell: pwsh
+        env:
+          SOURCE_READ: ${{ secrets.SOURCE_READ_TOKEN }}
+          FORGE_READ: ${{ secrets.FORGE_SOURCE_READ_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'nf-approved-art.zip'
+          $partDir = Join-Path $env:RUNNER_TEMP 'nf-artwork-parts'
+          [void][IO.Directory]::CreateDirectory($partDir)
+          $success = $false
+          foreach ($token in @($env:SOURCE_READ, $env:FORGE_READ)) {
+            if ([string]::IsNullOrWhiteSpace($token)) { continue }
+            try {
+              foreach ($part in @('artwork-v6.part1','artwork-v6.part2')) {
+                $uri = 'https://api.github.com/repos/Luncor/ScenarioForge/contents/release-inputs/' + $part + '?ref=c00f11c55e7d5c07a7bea415172a99c744edbae5'
+                Invoke-WebRequest -Uri $uri -Headers @{Authorization="Bearer $token";Accept='application/vnd.github.raw+json'} -OutFile (Join-Path $partDir $part)
+              }
+              $stream = [IO.File]::Open($archive, [IO.FileMode]::Create)
+              try {
+                foreach ($part in @('artwork-v6.part1','artwork-v6.part2')) {
+                  $inputStream = [IO.File]::OpenRead((Join-Path $partDir $part))
+                  try { $inputStream.CopyTo($stream) } finally { $inputStream.Dispose() }
+                }
+              } finally { $stream.Dispose() }
+              if ((Get-Item -LiteralPath $archive).Length -ne 39585228 -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne '1C9DF462466DFEEE963B754D1464A0321AAEF5FECF58D95C4AC1F507B8BD4501') { throw 'Artwork hash mismatch.' }
+              $success = $true
+              break
+            } catch { }
+          }
+          if (-not $success) { throw 'Approved artwork could not be read with existing repository read access.' }
+          Write-Host 'Approved artwork verified.'
+      - name: Build approved Windows release and run isolated readiness proof
+        shell: pwsh
+        env:
+          SOURCE_SHA: ${{ steps.request.outputs.sha }}
+          RELEASE_VERSION: ${{ steps.request.outputs.version }}
+          FIRST_RELEASE: ${{ steps.request.outputs.first }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $source = (Resolve-Path private-source).Path
+          $editor = (Resolve-Path private-editor).Path
+          $feed = Join-Path $env:RUNNER_TEMP 'nf-release-feed'
+          $env:NUGET_PACKAGES = Join-Path $env:RUNNER_TEMP 'nf-release-cache'
+          $env:NF_FORGE_FEED = $feed
+          $config = Join-Path $env:RUNNER_TEMP 'nf-release-nuget.config'
+          $log = Join-Path $env:RUNNER_TEMP 'nf-release-private.log'
+          $stage = Join-Path $env:RUNNER_TEMP 'nf-release-stage'
+          $bootstrapStage = Join-Path $env:RUNNER_TEMP 'nf-bootstrap-stage'
+          $delivery = Join-Path $env:RUNNER_TEMP 'nf-release-delivery'
+          $phase = '01'
+          try {
+            if ((& git -C $source rev-parse HEAD).Trim() -cne $env:SOURCE_SHA) { throw 'Source checkout mismatch.' }
+            & pwsh -NoProfile -File (Join-Path $source 'scripts/Build-ForgeEditorFeed.ps1') -EditorSource $editor -FeedRoot $feed *> $log
+            if ($LASTEXITCODE -ne 0) { throw 'Pinned editor feed failed.' }
+            $escaped = [Security.SecurityElement]::Escape($feed)
+            "<configuration><packageSources><clear/><add key='forge' value='$escaped'/><add key='nuget' value='https://api.nuget.org/v3/index.json'/></packageSources><packageSourceMapping><packageSource key='forge'><package pattern='ForgeRichEditor.*'/></packageSource><packageSource key='nuget'><package pattern='*'/></packageSource></packageSourceMapping></configuration>" | Set-Content -LiteralPath $config -Encoding utf8
+            $phase = '02'
+            $packageScript = Join-Path $source 'scripts/Build-NativeInstallerRelease.ps1'
+            if ($env:FIRST_RELEASE -ceq 'true') {
+              & pwsh -NoProfile -File $packageScript -ChecksumChannel -Version $env:RELEASE_VERSION -SourceCommit $env:SOURCE_SHA -OutputDirectory $bootstrapStage -ApprovedLauncherArtwork (Join-Path $env:RUNNER_TEMP 'nf-approved-art.zip') -NuGetConfig $config *> $log
+              if ($LASTEXITCODE -ne 0) { throw 'Launcher stage failed.' }
+              $bootstrap = Join-Path $bootstrapStage 'bootstrap/NovelForge.Launcher.exe'
+            } else { $bootstrap = Join-Path $env:RUNNER_TEMP 'nf-prior-release/NovelForge.Launcher.exe' }
+            $phase = '03'
+            & pwsh -NoProfile -File $packageScript -ChecksumChannel -Version $env:RELEASE_VERSION -SourceCommit $env:SOURCE_SHA -OutputDirectory $stage -BootstrapExecutable $bootstrap -NuGetConfig $config *> $log
+            if ($LASTEXITCODE -ne 0) { throw 'Application stage failed.' }
+            $phase = '04'
+            $app = Join-Path $stage 'application'
+            $notices = Join-Path $app 'Licenses'
+            foreach ($name in @('LICENSE','THIRD-PARTY-NOTICES.md')) {
+              Copy-Item -LiteralPath (Join-Path $feed "notices/$name") -Destination (Join-Path $notices "ForgeRichEditor-$name")
+            }
+            foreach ($name in @('CormorantGaramond-OFL.txt','Lora-OFL.txt')) {
+              Copy-Item -LiteralPath (Join-Path $source "src/NovelForge.Desktop/Assets/Fonts/$name") -Destination $notices
+            }
+            & pwsh -NoProfile -File (Join-Path $source 'tools/Test-InstallerReadiness.ps1') -AppDirectory $app *> $log
+            if ($LASTEXITCODE -ne 0 -or -not (Select-String -LiteralPath $log -SimpleMatch 'NF_INSTALL_READINESS_OK')) { throw 'Native readiness proof failed.' }
+            $phase = '05'
+            [void][IO.Directory]::CreateDirectory($delivery)
+            $zip = Join-Path $delivery "NovelForge-$env:RELEASE_VERSION-win-x64.zip"
+            [IO.Compression.ZipFile]::CreateFromDirectory($app, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
+            $meta = Get-Content -LiteralPath (Join-Path $stage 'native-latest.checksums.json') -Raw | ConvertFrom-Json
+            $meta.sha256 = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+            $meta.bytes = (Get-Item -LiteralPath $zip).Length
+            [IO.File]::WriteAllText((Join-Path $delivery 'native-latest.checksums.json'), ($meta | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+            Copy-Item -LiteralPath (Join-Path $stage 'NovelForge.Launcher.exe') -Destination $delivery
+            Write-Host 'NF_RELEASE_PACKAGE_READY'
+          } catch {
+            Write-Host "NF_RELEASE_PACKAGE_FAILED phase=$phase"
+            if (Test-Path -LiteralPath $log) {
+              Get-Content -LiteralPath $log | ForEach-Object { if ($_ -match '\b(?:error|warning)\s+((?:CS|CA|NU|MSB|NETSDK|AVLN|IL|AD)\d{3,5})\b') { $Matches[1].ToUpperInvariant() } } | Sort-Object -Unique | Select-Object -First 30 | ForEach-Object { Write-Host "Diagnostic: $_" }
+            }
+            throw 'Release preparation failed; private output withheld.'
+          } finally {
+            if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
+          }
+      - name: Publish checked version and then update channel
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python release-request/tools/publish-native-checksums.py publish (Join-Path $PWD 'release-request/ci/native-release.json') (Join-Path $env:RUNNER_TEMP 'nf-release-delivery')
+          if ($LASTEXITCODE -ne 0) { throw 'Release did not finish. Do not overwrite an existing version.' }
+      - name: Clean private work and staging
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & dotnet build-server shutdown *> $null
+          foreach ($name in @('private-source','private-editor')) {
+            if (Test-Path -LiteralPath $name) { Remove-Item -LiteralPath $name -Recurse -Force }
+          }
+          foreach ($name in @('nf-release-feed','nf-release-cache','nf-release-stage','nf-bootstrap-stage','nf-release-delivery','nf-prior-release','nf-artwork-parts','nf-approved-art.zip','nf-release-nuget.config','nf-release-private.log')) {
+            $path = Join-Path $env:RUNNER_TEMP $name
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+          }
