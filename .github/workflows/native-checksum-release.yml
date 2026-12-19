@@ -166,8 +166,18 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           & dotnet build-server shutdown *> $null
+          # Disposable hosted runner only: release leftover compiler processes
+          # that may keep the private editor checkout locked after publication.
+          Get-Process -Name dotnet,VBCSCompiler,MSBuild -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           foreach ($name in @('private-source','private-editor','private-artwork')) {
-            if (Test-Path -LiteralPath $name) { Remove-Item -LiteralPath $name -Recurse -Force }
+            for ($attempt = 1; $attempt -le 4; $attempt++) {
+              if (-not (Test-Path -LiteralPath $name)) { break }
+              try { Remove-Item -LiteralPath $name -Recurse -Force -ErrorAction Stop }
+              catch {
+                if ($attempt -eq 4) { throw 'Private checkout cleanup failed; hosted runner disposal removes the workspace.' }
+                Start-Sleep -Seconds 2
+              }
+            }
           }
           foreach ($name in @('nf-release-feed','nf-release-cache','nf-release-stage','nf-bootstrap-stage','nf-release-delivery','nf-prior-release','nf-artwork-parts','nf-approved-art.zip','nf-release-nuget.config','nf-release-private.log')) {
             $path = Join-Path $env:RUNNER_TEMP $name
