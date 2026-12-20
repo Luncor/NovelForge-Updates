@@ -1,7 +1,7 @@
 {
-  "version": "0.1.6",
-  "sourceCommit": "5a801795cc1a6dfe137ed9f0948f4b1b47629c11",
-  "validationRun": 50580994659,
+  "version": "0.1.7",
+  "sourceCommit": "a25fda451d6e56a99b76fc413ad602983f5e684d",
+  "validationRun": 50591033343,
   "approval": "accepted-update",
-  "previousVersion": "0.1.5"
+  "previousVersion": "0.1.6"
 }
