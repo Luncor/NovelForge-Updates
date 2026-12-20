@@ -157,6 +157,15 @@ def verify_previous(req, folder):
     require(immutable.read_bytes() == alias.read_bytes(), "Stable alias differs from immutable release")
     verify_manifest(read_json(immutable), prior)
     bootstrap = download(previous_tag, BOOTSTRAP, version_folder)
+    if req["approval"] == "accepted-update" and prior == "0.1.0" and req["version"] == "0.1.3":
+        # Keep validating the live 0.1.0 manifest for rollback, but reuse the
+        # immutable bootstrap physically installed and accepted with 0.1.2.
+        tested_tag = "native-v0.1.2"
+        require(tested_tag in existing and not existing[tested_tag]["draft"], "Accepted bootstrap release is not public")
+        tested_folder = folder / "accepted-bootstrap"
+        tested_folder.mkdir()
+        bootstrap = download(tested_tag, BOOTSTRAP, tested_folder)
+        require(hash_file(bootstrap) == "180C9953B7F4CDD5A8701B090C91CAA3F00D0F4508684D9D5FEE4E5317E74CB7", "Accepted bootstrap hash differs")
     if req["approval"] == "repair-physical-test":
         require(hash_file(bootstrap) == "A9E662BF7427453C03BC9424FF91AFBC7DA66B25E14B95BDF5E4AD1A1B187CB1", "Unexpected old bootstrap")
     (folder / BOOTSTRAP).write_bytes(bootstrap.read_bytes())
