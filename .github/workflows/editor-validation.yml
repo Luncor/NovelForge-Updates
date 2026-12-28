@@ -184,6 +184,33 @@ jobs:
           }
           $renderOk = Invoke-Suite 'upstream/tests/AvaloniaRichEditor.Tests.Render/AvaloniaRichEditor.Tests.Render.csproj' 'SharedPreviewRender' 'FullyQualifiedName~PreviewRasterScaleChecks|FullyQualifiedName~ImagePlaceholderThemeChecks'
           if (-not $renderOk) { throw 'Shared preview book scale or theme-neutral image regression failed.' }
+          # Focused actual undo budget measurements run separately from the full suite.
+          $env:FORGE_UNDO_METRICS='1'
+          $metricNames=@('depth','localized','bulk-tails','plain-heap','mixed-heap')
+          foreach($name in $metricNames){Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP "forge-undo-$name.txt") -Force -ErrorAction SilentlyContinue}
+          try {
+            $packedOk=Invoke-Suite $engineProject 'PackedUndo' 'FullyQualifiedName~PackedUndoBudgetTests'
+            if(-not $packedOk){throw 'Packed undo budget, retention or restoration checks failed.'}
+            foreach($name in $metricNames){
+              $file=Join-Path $env:RUNNER_TEMP "forge-undo-$name.txt"
+              if(!(Test-Path -LiteralPath $file -PathType Leaf)){throw 'Required numeric undo evidence missing.'}
+              $line=(Get-Content -LiteralPath $file -Raw).Trim()
+              if($line -cnotmatch '^-?\d{1,16}( -?\d{1,16})?$'){throw 'Unexpected undo metric format.'}
+              Write-Host "PACKED_UNDO $name $line"
+            }
+          } finally {
+            Remove-Item Env:FORGE_UNDO_METRICS -ErrorAction SilentlyContinue
+            foreach($name in $metricNames){Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP "forge-undo-$name.txt") -Force -ErrorAction SilentlyContinue}
+          }
+          $env:FORGE_IMAGE_STRESS_COUNT='25'
+          $env:FORGE_IMAGE_STRESS_SCALE='1'
+          try {
+            $imageOk=Invoke-Suite 'upstream/tests/AvaloniaRichEditor.Tests.Render/AvaloniaRichEditor.Tests.Render.csproj' 'MaintenanceImageRaster' 'FullyQualifiedName~ForgeImageCacheProbeTests|FullyQualifiedName~ForgeImageViewportStressTests'
+            if(-not $imageOk){throw 'Maintenance image cache or viewport raster regressions failed.'}
+          } finally {
+            Remove-Item Env:FORGE_IMAGE_STRESS_COUNT -ErrorAction SilentlyContinue
+            Remove-Item Env:FORGE_IMAGE_STRESS_SCALE -ErrorAction SilentlyContinue
+          }
           if (-not $engineOk -or -not $integrationOk) { throw 'Editor validation did not pass.' }
       - name: Remove private working files
         if: always()
