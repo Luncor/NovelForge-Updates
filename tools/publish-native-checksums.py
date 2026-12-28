@@ -119,6 +119,13 @@ def verify_delivery(folder, req):
             require(parts[-1].lower() not in {"settings.json", BOOTSTRAP.lower()}, "Unexpected profile or bootstrap")
         require({"novelforge.exe", "novelforge.installer-readiness-v1", "licenses/forgericheditor-license",
                  "licenses/forgericheditor-third-party-notices.md"} <= names, "Required application or legal notice missing")
+        if version_tuple(version) >= (0, 1, 10):
+            name = "Tools/NovelForge.UpdateHost.exe"
+            require(name.casefold() in names, "Verified automatic maintenance host missing")
+            host = archive.getinfo(name)
+            require(0 < host.file_size <= 512 * 1024 ** 2, "Automatic maintenance host length invalid")
+            with archive.open(host) as stream:
+                require(stream.read(2) == b"MZ", "Invalid Windows automatic maintenance host")
     return files
 
 
