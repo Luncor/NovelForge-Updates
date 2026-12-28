@@ -1,0 +1,43 @@
+name: Align verified native Latest marker
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/native-latest-reconcile.yml']
+permissions:
+  contents: read
+jobs:
+  reconcile:
+    if: github.repository == 'Luncor/NovelForge-Updates' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Verify 0.1.10 and mark it Latest without changing any package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=Luncor/NovelForge-Updates
+          test "$(gh api repos/$repo/actions/runs/52280380090 --jq '.conclusion')" = success
+          gh api repos/$repo/releases/tags/native-v0.1.10 > "$RUNNER_TEMP/version.json"
+          gh api repos/$repo/releases/tags/native-checksum-stable > "$RUNNER_TEMP/alias.json"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          root=Path(os.environ['RUNNER_TEMP'])
+          version=json.loads((root/'version.json').read_text())
+          alias=json.loads((root/'alias.json').read_text())
+          assert version['id']==500726431 and version['tag_name']=='native-v0.1.10' and not version['draft'] and not version['prerelease']
+          expected={
+              'native-latest.checksums.json': (245,'sha256:e0ea8625df24aec665266bb6191d716262a8c5c2d87165b8a91dc1664bc773b8'),
+              'NovelForge-0.1.10-win-x64.zip': (160311351,'sha256:a6a554edfed7d98ce3792b49cad5086d2d4b675e66fa025437d035a0a2646ab2'),
+              'NovelForge.Launcher.exe': (142594308,'sha256:180c9953b7f4cdd5a8701b090c91caa3f00d0f4508684d9d5fee4e5317e74cb7')}
+          assert {a['name']:(a['size'],a['digest']) for a in version['assets']}==expected
+          assert not alias['draft'] and {a['name']:(a['size'],a['digest']) for a in alias['assets']}=={'native-latest.checksums.json':expected['native-latest.checksums.json']}
+          PY
+          gh release edit native-v0.1.10 --repo "$repo" --latest
+          test "$(gh api repos/$repo/releases/latest --jq '.tag_name')" = native-v0.1.10
+          echo "NF_LATEST_MARKER_VERIFIED 0.1.10"

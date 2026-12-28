@@ -233,6 +233,10 @@ def publish(folder, req):
                 gh("release", "upload", STABLE, str(old), "--repo", REPO, "--clobber")
                 remote_verify(STABLE, [old])
                 raise
+        # Only the fully verified normal release becomes GitHub Latest, after the stable alias moves.
+        if not flags:
+            gh("release", "edit", tag, "--repo", REPO, "--latest")
+            require(api("releases/latest")["tag_name"] == tag, "Latest version marker differs")
         print("NF_RELEASE_PUBLISHED " + req["version"])
 
 
