@@ -58,7 +58,6 @@ jobs:
           fetch-depth: 1
           path: private-editor
       - name: Checkout private approved artwork input
-        if: steps.request.outputs.first == 'true'
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: Luncor/NovelForge
@@ -69,7 +68,6 @@ jobs:
           sparse-checkout: release-inputs
           path: private-artwork
       - name: Verify approved artwork archive
-        if: steps.request.outputs.first == 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -114,13 +112,13 @@ jobs:
             "<configuration><packageSources><clear/><add key='forge' value='$escaped'/><add key='nuget' value='https://api.nuget.org/v3/index.json'/></packageSources><packageSourceMapping><packageSource key='forge'><package pattern='ForgeRichEditor.*'/></packageSource><packageSource key='nuget'><package pattern='*'/></packageSource></packageSourceMapping></configuration>" | Set-Content -LiteralPath $config -Encoding utf8
             $phase = '02'
             $packageScript = Join-Path $source 'scripts/Build-NativeInstallerRelease.ps1'
-            if ($env:FIRST_RELEASE -ceq 'true') {
-              & pwsh -NoProfile -File $packageScript -ChecksumChannel -Version $env:RELEASE_VERSION -SourceCommit $env:SOURCE_SHA -OutputDirectory $bootstrapStage -ApprovedLauncherArtwork (Join-Path $env:RUNNER_TEMP 'nf-approved-art.zip') -NuGetConfig $config *> $log
-              if ($LASTEXITCODE -ne 0) { throw 'Launcher stage failed.' }
-              $bootstrap = Join-Path $bootstrapStage 'bootstrap/NovelForge.Launcher.exe'
-            } else { $bootstrap = Join-Path $env:RUNNER_TEMP 'nf-prior-release/NovelForge.Launcher.exe' }
+            & pwsh -NoProfile -File $packageScript -ChecksumChannel -Version $env:RELEASE_VERSION -SourceCommit $env:SOURCE_SHA -OutputDirectory $bootstrapStage -ApprovedLauncherArtwork (Join-Path $env:RUNNER_TEMP 'nf-approved-art.zip') -NuGetConfig $config *> $log
+            if ($LASTEXITCODE -ne 0) { throw 'Automatic update host stage failed.' }
+            $autoHost = Join-Path $bootstrapStage 'bootstrap/NovelForge.Launcher.exe'
+            if ($env:FIRST_RELEASE -ceq 'true') { $bootstrap = $autoHost }
+            else { $bootstrap = Join-Path $env:RUNNER_TEMP 'nf-prior-release/NovelForge.Launcher.exe' }
             $phase = '03'
-            & pwsh -NoProfile -File $packageScript -ChecksumChannel -Version $env:RELEASE_VERSION -SourceCommit $env:SOURCE_SHA -OutputDirectory $stage -BootstrapExecutable $bootstrap -NuGetConfig $config *> $log
+            & pwsh -NoProfile -File $packageScript -ChecksumChannel -Version $env:RELEASE_VERSION -SourceCommit $env:SOURCE_SHA -OutputDirectory $stage -BootstrapExecutable $bootstrap -AutomaticUpdaterExecutable $autoHost -NuGetConfig $config *> $log
             if ($LASTEXITCODE -ne 0) { throw 'Application stage failed.' }
             $phase = '04'
             $app = Join-Path $stage 'application'
