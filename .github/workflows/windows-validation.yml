@@ -59,7 +59,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: Luncor/ForgeRichEditor
-          ref: ${{ (steps.source.outputs.sha == 'f5ddeb21babcc1765f695df82c9a22d7bc4a3d09' || steps.source.outputs.sha == '6f938f31aa245d71892b101efd31be4fdbf85f91' || steps.source.outputs.sha == 'b3c3caeaa9cff2edafe00aa225507e169ad1e594') && '3cebb3dbd460301e671c458cf6085c0996757488' || (steps.source.outputs.sha == 'a25fda451d6e56a99b76fc413ad602983f5e684d' || steps.source.outputs.sha == 'dd9ac2e89841d311c08f49578f3ef85f8ced3499' || steps.source.outputs.sha == '328db376906402ff16fa2785e06e3f7c4efef87b' || steps.source.outputs.sha == 'e1fb873974e4dcc1f5aa3976b5906b24045ef3d3' || steps.source.outputs.sha == '21e9ff71e71bbd2dbe6cc08c0ce2a1f4f38a57e4' || steps.source.outputs.sha == 'b6a095b742847fdb4113a6902ede0d0922280de8') && '769761a19bf35d7a74b6f35876a2c4ec73393b12' || 'cf7412edea9f9668d0e0b5cefdd0abca3745506a' }}
+          ref: ${{ (steps.source.outputs.sha == 'cceae03e183e434ccead3dc3e78b80f2314f8fa6' || steps.source.outputs.sha == 'f5ddeb21babcc1765f695df82c9a22d7bc4a3d09' || steps.source.outputs.sha == '6f938f31aa245d71892b101efd31be4fdbf85f91' || steps.source.outputs.sha == 'b3c3caeaa9cff2edafe00aa225507e169ad1e594') && '3cebb3dbd460301e671c458cf6085c0996757488' || (steps.source.outputs.sha == 'a25fda451d6e56a99b76fc413ad602983f5e684d' || steps.source.outputs.sha == 'dd9ac2e89841d311c08f49578f3ef85f8ced3499' || steps.source.outputs.sha == '328db376906402ff16fa2785e06e3f7c4efef87b' || steps.source.outputs.sha == 'e1fb873974e4dcc1f5aa3976b5906b24045ef3d3' || steps.source.outputs.sha == '21e9ff71e71bbd2dbe6cc08c0ce2a1f4f38a57e4' || steps.source.outputs.sha == 'b6a095b742847fdb4113a6902ede0d0922280de8') && '769761a19bf35d7a74b6f35876a2c4ec73393b12' || 'cf7412edea9f9668d0e0b5cefdd0abca3745506a' }}
           token: ${{ secrets.FORGE_SOURCE_READ_TOKEN }}
           persist-credentials: false
           fetch-depth: 1
@@ -241,8 +241,8 @@ jobs:
             foreach($line in $proof){Write-Host $line}
           }
           try {
-            Invoke-PrivateCheck 'Dependency guard self-test' @('run','--project',$audit,'-c','Release','--','self-test') '^NF_DEPENDENCY_SELFTEST_PASS: [0-9]{1,8}$'
-            Invoke-PrivateCheck 'Evaluated and restored dependency graphs' @('run','--project',$audit,'-c','Release','--','graph',$root,'all','--assets') '^NF_DEPENDENCY_(GRAPH|ASSETS)_PASS: [0-9]{1,8}$' 2
+            Invoke-PrivateCheck 'Dependency guard self-test' @('run','--project',$audit,'-c','Release','--','self-test') '^NF_DEPENDENCY_SELFTEST_PASS: 31$'
+            Invoke-PrivateCheck 'Evaluated and restored dependency graphs' @('run','--project',$audit,'-c','Release','--','graph',$root,'all','--assets') '^NF_DEPENDENCY_(GRAPH|ASSETS)_PASS: 36$' 2
             $contract='tests/NovelForge.UpdateContractChecks/NovelForge.UpdateContractChecks.csproj'
             $contractProof='^PASS: update contract assembly boundary, exact release mode, owner-only credential types, reviewed bytes, save/launch/close ordering and no cross-channel fallback\.$'
             Invoke-PrivateCheck 'Owner-private isolated contract' (@('run','--project',$contract,'-c','Release')+$owner+@('--','owner-private','nf-ci-identity-fixture/never-live-package','1','Iv23SyntheticCiFixtureOnly')) $contractProof
@@ -259,7 +259,14 @@ jobs:
             $ownerPublish=Join-Path $ownerRoot 'launcher'
             & dotnet publish 'src/NovelForge.Launcher/NovelForge.Launcher.csproj' -c Release -r win-x64 --self-contained true -o $ownerPublish --nologo '-p:PublishSingleFile=true' '-p:IncludeNativeLibrariesForSelfExtract=true' '-p:EnableCompressionInSingleFile=true' '-p:DebugType=embedded' '-p:NovelForgeEnableLauncherPublication=true' '-p:Version=0.0.1' "-p:NovelForgeLauncherArtworkDirectory=$art" "-p:NovelForgeReleasePublicKey=$key" @owner *> $log
             if($LASTEXITCODE -ne 0){throw 'Synthetic owner launcher publish failed; private log withheld.'}
-            Invoke-PrivateCheck 'Synthetic owner standalone publication' @('run','--project',$audit,'-c','Release','--','publish','launcher',$ownerPublish,'owner-private',(Join-Path $root 'src/NovelForge.Launcher/obj/project.assets.json')) '^NF_DEPENDENCY_PUBLISH_PASS: [0-9]{1,8} [0-9]{1,8}$'
+            # Only the exact standalone EXE is distributed; native vendor PDB sidecars are not.
+            $ownerDistribution=Join-Path $ownerRoot 'distribution'
+            $null=New-Item -ItemType Directory -Path $ownerDistribution
+            $ownerSource=Join-Path $ownerPublish 'NovelForge.Launcher.exe'
+            $ownerTarget=Join-Path $ownerDistribution 'NovelForge.Launcher.exe'
+            Copy-Item -LiteralPath $ownerSource -Destination $ownerTarget
+            if((Get-FileHash -LiteralPath $ownerSource -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath $ownerTarget -Algorithm SHA256).Hash){throw 'Exact owner standalone copy differs.'}
+            Invoke-PrivateCheck 'Synthetic owner standalone publication' @('run','--project',$audit,'-c','Release','--','publish','launcher',$ownerDistribution,'owner-private',(Join-Path $root 'src/NovelForge.Launcher/obj/project.assets.json')) '^NF_DEPENDENCY_PUBLISH_PASS: [0-9]{1,8} [0-9]{1,8}$'
             "NF_ENABLE_DEPENDENCY_AUDIT=1" >> $env:GITHUB_ENV
           } finally {
             Remove-Item -LiteralPath $ownerRoot,$log -Recurse -Force -ErrorAction SilentlyContinue
