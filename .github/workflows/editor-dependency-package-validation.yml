@@ -83,6 +83,32 @@ jobs:
           try {
             Invoke-Guard 'Reviewed source and actual restore graph' 'python' @('-u','tools/DependencyAudit/audit.py','self-test','--root',$repo,'--dotnet','dotnet','--restore') '^(FORGE_DEPENDENCY_GRAPH_OK projects=5 evaluations=10|FORGE_DEPENDENCY_ASSETS_OK projects=5|FORGE_DEPENDENCY_NEGATIVE_OK controls=26)$' 3
           } catch {$graphFailed=$true;Write-Host 'FORGE_GRAPH_REJECTED'}
+          # Numeric/shape-only capture of actual SDK assets; no paths or contents.
+          $projectFolders=@('src/ForgeRichEditor.Core','upstream/src/AvaloniaRichEditor','src/ForgeRichEditor.Avalonia','src/ForgeRichEditor.Proofing.Harper','src/ForgeRichEditor.Proofing.Hunspell')
+          foreach($n in 0..4){
+            $assetsPath=Join-Path (Join-Path $repo $projectFolders[$n]) 'obj/project.assets.json'
+            if(!(Test-Path -LiteralPath $assetsPath)){Write-Host "FORGE_ASSETS_SHAPE project=$n absent=1";continue}
+            $model=Get-Content -LiteralPath $assetsPath -Raw | ConvertFrom-Json -AsHashtable
+            $v=$model['version'];$versionValue=if("$v" -cmatch '^[0-9]{1,4}$'){"$v"}else{'non-numeric'}
+            $versionKind=if($null -eq $v){'null'}elseif($v -is [string]){'string'}elseif($v -is [ValueType]){'number'}else{'other'}
+            $t0=$model.Contains('targets');$l0=$model.Contains('libraries');$p0=$model.Contains('project')
+            $tc=if($t0){$model['targets'].Count}else{0}
+            $tf=if($t0){$model['targets'].Contains('net10.0')}else{$false}
+            $lc=if($l0){$model['libraries'].Count}else{0}
+            $lt=if($l0){@($model['libraries'].Values | Where-Object {$_.Contains('type')}).Count}else{0}
+            $rf=if($p0 -and $model['project'].Contains('restore') -and $model['project']['restore'].Contains('frameworks')){$model['project']['restore']['frameworks'].Contains('net10.0')}else{$false}
+            $pf=if($p0 -and $model['project'].Contains('frameworks')){$model['project']['frameworks'].Contains('net10.0')}else{$false}
+            $pn=if($p0 -and $model['project'].Contains('restore')){$model['project']['restore']['projectName'] -is [string]}else{$false}
+            $rmeta=if($rf){$model['project']['restore']['frameworks']['net10.0']}else{@{}}
+            $pmeta=if($pf){$model['project']['frameworks']['net10.0']}else{@{}}
+            function Safe-Tfm($value){
+              if($null -eq $value){return 'missing'}
+              if($value -cin @('net10.0','.NETCoreApp,Version=v10.0')){return $value}
+              return 'other'
+            }
+            Write-Host ("FORGE_ASSETS_ALIAS project=$n restoreFramework="+(Safe-Tfm $rmeta['framework'])+" restoreAlias="+(Safe-Tfm $rmeta['targetAlias'])+" projectFramework="+(Safe-Tfm $pmeta['framework'])+" projectAlias="+(Safe-Tfm $pmeta['targetAlias']))
+            Write-Host ("FORGE_ASSETS_SHAPE project=$n version=$versionValue kind=$versionKind targets=$t0 libraries=$l0 projectObject=$p0 targetCount=$tc net10=$tf libraryCount=$lc typed=$lt restoreFramework=$rf projectFramework=$pf projectNameString=$pn")
+          }
           $feed=Join-Path $scratch 'candidate-package-feed'
           $consumer=Join-Path $scratch 'isolated-package-consumer'
           New-Item -ItemType Directory -Path $feed,$consumer | Out-Null
@@ -91,6 +117,37 @@ jobs:
           }
           foreach($provider in @('src/ForgeRichEditor.Proofing.Harper/ForgeRichEditor.Proofing.Harper.csproj','src/ForgeRichEditor.Proofing.Hunspell/ForgeRichEditor.Proofing.Hunspell.csproj')){
             Invoke-Guard 'Independent optional proofing provider build' 'dotnet' @('build',$provider,'-c','Release') '' 0
+          }
+          # Inspect actual archive inventory before policy comparison. Output only
+          # hashes for unexpected names, fixed labels for expected metadata.
+          $ids=@('ForgeRichEditor.Core','ForgeRichEditor.Engine','ForgeRichEditor.Avalonia')
+          foreach($id in $ids){
+            $archivePath=Join-Path $feed ($id+'.0.1.0-preview.14.nupkg')
+            $archive=[IO.Compression.ZipFile]::OpenRead($archivePath)
+            try{
+              $assembly=if($id -eq 'ForgeRichEditor.Engine'){'AvaloniaRichEditor'}else{$id}
+              $expected=@('[Content_Types].xml','_rels/.rels',($id+'.nuspec'),('lib/net10.0/'+$assembly+'.dll'),'LICENSE/LICENSE')
+              if($id -eq 'ForgeRichEditor.Engine'){$expected+=@('lib/net10.0/AvaloniaRichEditor.xml','README.md','THIRD-PARTY-NOTICES.md','icon.png')}
+              $entries=@($archive.Entries | ForEach-Object {$_.FullName})
+              $dupes=$entries.Count-@($entries | Sort-Object -Unique).Count
+              $opc=@($entries | Where-Object {$_ -cmatch '^package/services/metadata/core-properties/[a-fA-F0-9]{32}\.psmdcp$'})
+              $slashes=@($entries | Where-Object {$_.Contains('\')}).Count
+              $directories=@($entries | Where-Object {$_.EndsWith('/') -or $_.EndsWith('\')}).Count
+              Write-Host ("FORGE_ZIP_PATH_SHAPE role="+[Array]::IndexOf($ids,$id)+" backslash=$slashes directories=$directories")
+              $missing=@($expected | Where-Object {$_ -cnotin $entries})
+              $extra=@($entries | Where-Object {$_ -cnotin $expected -and $_ -cnotmatch '^package/services/metadata/core-properties/[a-fA-F0-9]{32}\.psmdcp$'})
+              Write-Host ("FORGE_ZIP_SHAPE role="+[Array]::IndexOf($ids,$id)+" total="+$entries.Count+" missing="+$missing.Count+" extra="+$extra.Count+" duplicates=$dupes opc="+$opc.Count)
+              foreach($name in $missing){Write-Host ('FORGE_ZIP_MISSING index='+[Array]::IndexOf($expected,$name))}
+              foreach($name in $extra){
+                $normalized=$name.Replace('\','/')
+                $hash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($name)))
+                $known=[Array]::IndexOf($expected,$normalized)
+                $caseKnown=[Array]::IndexOf(@($expected|ForEach-Object {$_.ToLowerInvariant()}),$normalized.ToLowerInvariant())
+                $hyphenOpc=$normalized -cmatch '^package/services/metadata/core-properties/[a-fA-F0-9-]{36}\.psmdcp$'
+                $kind=if($name -match '\.psmdcp$'){'opc'}elseif($name -match '\.pdb$'){'pdb'}elseif($name -match '\.dll$'){'dll'}elseif($name.EndsWith('/')){'directory'}elseif($name -match '\.json$'){'json'}else{'other'}
+                Write-Host ("FORGE_ZIP_EXTRA hash=$hash length="+$name.Length+" normalizedExpected=$known caseExpected=$caseKnown hyphenOpc=$hyphenOpc kind=$kind")
+              }
+            }finally{$archive.Dispose()}
           }
           $config=Join-Path $consumer 'NuGet.Config'
           $escaped=[System.Security.SecurityElement]::Escape($feed)
