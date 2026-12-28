@@ -1,0 +1,36 @@
+name: Automatic update contract
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/automatic-update-contract.yml']
+permissions:
+  contents: read
+jobs:
+  red:
+    if: github.repository == 'Luncor/NovelForge-Updates' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Luncor/NovelForge
+          ref: cf90a5cabefa77d11a8bae05a4f12e774601c6d9
+          token: ${{ secrets.SOURCE_READ_TOKEN }}
+          persist-credentials: false
+          path: private-source
+      - name: Reproduce missing approved update route on baseline
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$false
+          $log=Join-Path $env:RUNNER_TEMP 'nf-auto-update-contract.log'
+          try {
+            dotnet run --project private-source/tests/NovelForge.LauncherChecks -c Release -- --automatic-update-contract *> $log
+            $exit=$LASTEXITCODE
+            if($exit -eq 0 -or -not (Select-String -LiteralPath $log -SimpleMatch 'NF_AUTO_UPDATE_RED_MISSING_APPROVED_ROUTE')){throw 'Expected behavioral reproduction did not occur.'}
+            Write-Host 'NF_AUTO_UPDATE_RED_MISSING_APPROVED_ROUTE'
+          } finally { Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue }
+      - name: Clean private material
+        if: always()
+        shell: pwsh
+        run: Remove-Item -LiteralPath private-source -Recurse -Force -ErrorAction SilentlyContinue
