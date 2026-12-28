@@ -184,6 +184,10 @@ jobs:
           }
           $renderOk = Invoke-Suite 'upstream/tests/AvaloniaRichEditor.Tests.Render/AvaloniaRichEditor.Tests.Render.csproj' 'SharedPreviewRender' 'FullyQualifiedName~PreviewRasterScaleChecks|FullyQualifiedName~ImagePlaceholderThemeChecks'
           if (-not $renderOk) { throw 'Shared preview book scale or theme-neutral image regression failed.' }
+          $pagingOk = Invoke-Suite 'upstream/tests/AvaloniaRichEditor.Tests.Render/AvaloniaRichEditor.Tests.Render.csproj' 'MaintenancePagingRaster' 'FullyQualifiedName~PageSliceRenderTests|FullyQualifiedName~PageChromeBandRenderTests|FullyQualifiedName~TableAtPageTopRenderTests'
+          if (-not $pagingOk) { throw 'Page geometry, chrome or table-edge regression failed.' }
+          $backgroundOk = Invoke-Suite 'upstream/tests/AvaloniaRichEditor.Tests.Render/AvaloniaRichEditor.Tests.Render.csproj' 'MaintenanceBackgroundRaster' 'FullyQualifiedName~ForgeBackgroundImageChecks'
+          if (-not $backgroundOk) { throw 'Background image demand, cancellation or raster equivalence failed.' }
           # Focused actual undo budget measurements run separately from the full suite.
           $env:FORGE_UNDO_METRICS='1'
           $metricNames=@('depth','localized','bulk-tails','plain-heap','mixed-heap')
