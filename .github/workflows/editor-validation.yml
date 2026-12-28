@@ -227,6 +227,9 @@ jobs:
               foreach($line in (Get-Content -LiteralPath $auditLog)){
                 if($line -match '(?i)\b(?:error|warning)\s+((?:CS|CA|NU|MSB|NETSDK|AVLN|IL|AD|RS)\d{3,5})\b'){Write-Host ('Dependency diagnostic: '+$Matches[1])}
               }
+              foreach($line in (Get-Content -LiteralPath $auditLog)){
+                if($line -cmatch '^FORGE_DEPENDENCY_FAILED: [A-Za-z0-9 .():_-]{1,160}$'){Write-Host $line}
+              }
               $last=@(Get-Content -LiteralPath $auditLog -Tail 12 | Where-Object {$_})
               if($last.Count -gt 0){Write-Host ('Dependency diagnostic fingerprint: '+[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes([string]$last[-1]))))}
               throw "$label failed; private output withheld."
@@ -240,7 +243,7 @@ jobs:
           $sha=(git rev-parse HEAD).Trim()
           $pinned=(Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'build-request/ci/editor-source-sha.txt') -Raw).Trim()
           if($sha -cne $pinned){throw 'Exact editor revision changed.'}
-          Invoke-Guard 'Reviewed source and actual restore graph' 'python' @('tools/DependencyAudit/audit.py','self-test','--root',$repo,'--dotnet','dotnet','--restore') '^(FORGE_DEPENDENCY_GRAPH_OK projects=5 evaluations=10|FORGE_DEPENDENCY_ASSETS_OK projects=5|FORGE_DEPENDENCY_NEGATIVE_OK controls=26)$' 3
+          Invoke-Guard 'Reviewed source and actual restore graph' 'python' @('-u','tools/DependencyAudit/audit.py','self-test','--root',$repo,'--dotnet','dotnet','--restore') '^(FORGE_DEPENDENCY_GRAPH_OK projects=5 evaluations=10|FORGE_DEPENDENCY_ASSETS_OK projects=5|FORGE_DEPENDENCY_NEGATIVE_OK controls=34)$' 3
           $feed=Join-Path $scratch 'candidate-package-feed'
           $consumer=Join-Path $scratch 'isolated-package-consumer'
           New-Item -ItemType Directory -Path $feed,$consumer | Out-Null
@@ -259,7 +262,7 @@ jobs:
           $env:NUGET_PACKAGES=Join-Path $consumer 'cache'
           try {
             Invoke-Guard 'Isolated package-only consumer restore' 'dotnet' @('restore',$project,'--configfile',$config) '' 0
-            Invoke-Guard 'Actual integration packages, PE and isolated consumer' 'dotnet' @('run','--project','tools/PackageDependencyAudit/PackageDependencyAudit.csproj','-c','Release','--','--self-test',$feed,(Join-Path $consumer 'obj/project.assets.json'),'src/ForgeRichEditor.Proofing.Harper/bin/Release/net10.0/ForgeRichEditor.Proofing.Harper.dll','src/ForgeRichEditor.Proofing.Hunspell/bin/Release/net10.0/ForgeRichEditor.Proofing.Hunspell.dll','0.1.0-preview.14',$sha) '^(PASS: 3 supported package inventories|PASS: 5 packaged/provider PE boundaries|PASS: 1 isolated package consumer closure|PASS: 31 package dependency controls)$' 4
+            Invoke-Guard 'Actual integration packages, PE and isolated consumer' 'dotnet' @('run','--project','tools/PackageDependencyAudit/PackageDependencyAudit.csproj','-c','Release','--','--self-test',$feed,(Join-Path $consumer 'obj/project.assets.json'),'src/ForgeRichEditor.Proofing.Harper/bin/Release/net10.0/ForgeRichEditor.Proofing.Harper.dll','src/ForgeRichEditor.Proofing.Hunspell/bin/Release/net10.0/ForgeRichEditor.Proofing.Hunspell.dll','0.1.0-preview.14',$sha) '^(PASS: 3 supported package inventories|PASS: 5 packaged/provider PE boundaries|PASS: 1 isolated package consumer closure|PASS: 40 package dependency controls)$' 4
           } finally {$env:NUGET_PACKAGES=$originalCache}
 
       - name: Remove private working files
