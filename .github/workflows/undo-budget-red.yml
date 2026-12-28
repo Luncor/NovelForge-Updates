@@ -1,0 +1,59 @@
+name: Packed undo budget baseline measurement
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/undo-budget-red.yml']
+permissions:
+  contents: read
+jobs:
+  measure:
+    if: github.repository == 'Luncor/NovelForge-Updates' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.x'
+          cache: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Luncor/ForgeRichEditor
+          ref: ee054783170b7fe4ad810548b0dfeba1da09faf0
+          token: ${{ secrets.FORGE_SOURCE_READ_TOKEN }}
+          persist-credentials: false
+          path: private-editor
+      - name: Measure the baseline, require two precise red assertions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$false
+          $result=Join-Path $env:RUNNER_TEMP 'packed-undo-red'
+          New-Item -ItemType Directory -Path $result | Out-Null
+          try {
+            $log=Join-Path $result 'private.log'
+            dotnet test private-editor/upstream/tests/AvaloniaRichEditor.Tests/AvaloniaRichEditor.Tests.csproj -c Release --disable-build-servers --filter FullyQualifiedName~PackedUndoBudgetTests --logger 'trx;LogFileName=result.trx' --results-directory $result *> $log
+            $code=$LASTEXITCODE
+            if(!(Test-Path -LiteralPath (Join-Path $result 'result.trx'))){
+              Get-Content -LiteralPath $log | ForEach-Object {if($_ -match '(?:error|warning)\s+((?:CS|CA|MSB|NU|RS|NETSDK)\d+)'){Write-Host "Diagnostic: $($Matches[1])"}}
+              throw 'Baseline test results missing.'
+            }
+            [xml]$trx=Get-Content -LiteralPath (Join-Path $result 'result.trx') -Raw
+            $results=$trx.SelectNodes("//*[local-name()='UnitTestResult']")
+            $failed=@($results | Where-Object {$_.outcome -eq 'Failed'})
+            $expected=@('TwentyThousandParagraphNovelRetainsMoreThanFiveDistinctComplexEdits','ChargesStyleTemplatesAndLongTextNotJustThePackedRowCount')
+            foreach($name in $expected){
+              if(@($failed|Where-Object {$_.testName -match $name}).Count -ne 1){throw 'Specific baseline assertion not reproduced.'}
+            }
+            if($code -eq 0 -or $results.Count -ne 4 -or $failed.Count -ne 2){throw 'Unexpected baseline result.'}
+            foreach($line in $trx.InnerText -split "(`r?`n)"){
+              if($line -match 'PACKED_UNDO (novel=20000x60 default_depth=\d+ state_bytes=\d+|retained_10_bytes=-?\d+ mean_bytes=-?\d+ shape=20000x60 edited=10)'){Write-Host $Matches[0]}
+            }
+            Write-Host 'PACKED_UNDO_BASELINE_RED two expected depth/accounting assertions; two other checks passed'
+          } finally { Remove-Item -LiteralPath $result -Recurse -Force -ErrorAction SilentlyContinue }
+          exit 0
+      - name: Remove private working files
+        if: always()
+        shell: pwsh
+        run: |
+          dotnet build-server shutdown *> $null
+          Remove-Item -LiteralPath private-editor -Recurse -Force -ErrorAction SilentlyContinue
