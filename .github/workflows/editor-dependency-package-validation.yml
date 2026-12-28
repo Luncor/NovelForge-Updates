@@ -1,0 +1,117 @@
+name: Shared editor dependency package qualification
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/editor-dependency-package-validation.yml']
+permissions:
+  contents: read
+concurrency:
+  group: editor-dependency-package-qualification
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.repository == 'Luncor/NovelForge-Updates' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      EDITOR_SHA: '46038eb01208fa31eada3cb9ecffb9ee1f3b183c'
+    steps:
+      - name: Prepare .NET 10 SDK
+        id: sdk
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.x'
+          cache: false
+      - name: Checkout trusted private editor
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Luncor/ForgeRichEditor
+          ref: ${{ env.EDITOR_SHA }}
+          token: ${{ secrets.FORGE_SOURCE_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: private-editor
+          submodules: false
+      - name: Validate real restored and packaged editor dependencies
+        shell: pwsh
+        working-directory: private-editor
+        env:
+          EDITOR_SDK_VERSION: ${{ steps.sdk.outputs.dotnet-version }}
+          DOTNET_NOLOGO: 'true'
+          DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $scratch = Join-Path $env:RUNNER_TEMP 'nf-editor-validation'
+          New-Item -ItemType Directory -Path $scratch -Force | Out-Null
+          $env:NUGET_PACKAGES = Join-Path $scratch 'packages'
+          $sdk = $env:EDITOR_SDK_VERSION
+          if ($sdk -cnotmatch '^10\.0\.\d+$') { throw 'Expected exact .NET 10 SDK version.' }
+          if (Test-Path -LiteralPath global.json) { throw 'Unexpected existing SDK pin.' }
+          @{ sdk = @{ version = $sdk; rollForward = 'disable'; allowPrerelease = $false } } | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath global.json -Encoding utf8
+          $version = & dotnet --version
+          if ($LASTEXITCODE -ne 0 -or ("$version").Trim() -cne $sdk) { throw 'SDK selection failed.' }
+          # Project/restore and emitted package checks on the exact Development source.
+          # No candidate package or private logs are uploaded.
+          $auditLog=Join-Path $scratch 'dependency-private.log'
+          function Invoke-Guard([string]$label,[string]$executable,[string[]]$arguments,[string]$pattern,[int]$count) {
+            & $executable @arguments *> $auditLog
+            if($LASTEXITCODE -ne 0){
+              foreach($line in (Get-Content -LiteralPath $auditLog)){
+                if($line -match '(?i)\b(?:error|warning)\s+((?:CS|CA|NU|MSB|NETSDK|AVLN|IL|AD|RS)\d{3,5})\b'){Write-Host ('Dependency diagnostic: '+$Matches[1])}
+              }
+              # The graph tool emits only fixed non-path failure rules. No other
+              # source/restore/exception text is copied into the public log.
+              foreach($line in (Get-Content -LiteralPath $auditLog)){
+                if($line -cmatch '^FORGE_DEPENDENCY_FAILED: [A-Za-z0-9 .():_-]{1,160}$'){Write-Host $line}
+                if($line -cmatch '^FORGE_DEPENDENCY_(GRAPH_OK projects=5 evaluations=10|ASSETS_OK projects=5|NEGATIVE_OK controls=26)$'){Write-Host $line}
+              }
+              $last=@(Get-Content -LiteralPath $auditLog -Tail 12 | Where-Object {$_})
+              if($last.Count -gt 0){Write-Host ('Dependency diagnostic fingerprint: '+[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes([string]$last[-1]))))}
+              throw "$label failed; private output withheld."
+            }
+            if($count -eq 0){Write-Host "PASS: $label";return}
+            $proof=@(Get-Content -LiteralPath $auditLog | Where-Object {$_ -cmatch $pattern})
+            if($proof.Count -ne $count){throw "$label numeric evidence missing."}
+            foreach($line in $proof){Write-Host $line}
+          }
+          $repo=(Get-Location).Path
+          $sha=(git rev-parse HEAD).Trim()
+          $pinned=$env:EDITOR_SHA
+          if($sha -cne $pinned){throw 'Exact editor revision changed.'}
+          $graphFailed=$false
+          try {
+            Invoke-Guard 'Reviewed source and actual restore graph' 'python' @('-u','tools/DependencyAudit/audit.py','self-test','--root',$repo,'--dotnet','dotnet','--restore') '^(FORGE_DEPENDENCY_GRAPH_OK projects=5 evaluations=10|FORGE_DEPENDENCY_ASSETS_OK projects=5|FORGE_DEPENDENCY_NEGATIVE_OK controls=26)$' 3
+          } catch {$graphFailed=$true;Write-Host 'FORGE_GRAPH_REJECTED'}
+          $feed=Join-Path $scratch 'candidate-package-feed'
+          $consumer=Join-Path $scratch 'isolated-package-consumer'
+          New-Item -ItemType Directory -Path $feed,$consumer | Out-Null
+          foreach($project in @('src/ForgeRichEditor.Core/ForgeRichEditor.Core.csproj','upstream/src/AvaloniaRichEditor/AvaloniaRichEditor.csproj','src/ForgeRichEditor.Avalonia/ForgeRichEditor.Avalonia.csproj')){
+            Invoke-Guard 'Exact candidate package' 'dotnet' @('pack',$project,'-c','Release','-p:ForgeIntegrationPack=true','-p:IncludeSymbols=false',"-p:RepositoryCommit=$sha",'-o',$feed) '' 0
+          }
+          foreach($provider in @('src/ForgeRichEditor.Proofing.Harper/ForgeRichEditor.Proofing.Harper.csproj','src/ForgeRichEditor.Proofing.Hunspell/ForgeRichEditor.Proofing.Hunspell.csproj')){
+            Invoke-Guard 'Independent optional proofing provider build' 'dotnet' @('build',$provider,'-c','Release') '' 0
+          }
+          $config=Join-Path $consumer 'NuGet.Config'
+          $escaped=[System.Security.SecurityElement]::Escape($feed)
+          @('<configuration><packageSources><clear />',('<add key="forge" value="{0}" />' -f $escaped),'<add key="nuget" value="https://api.nuget.org/v3/index.json" /></packageSources><packageSourceMapping><packageSource key="forge"><package pattern="ForgeRichEditor.*" /></packageSource><packageSource key="nuget"><package pattern="*" /></packageSource></packageSourceMapping></configuration>') | Set-Content -LiteralPath $config -Encoding utf8
+          $project=Join-Path $consumer 'Consumer.csproj'
+          '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><IsPackable>false</IsPackable></PropertyGroup><ItemGroup><PackageReference Include="ForgeRichEditor.Avalonia" Version="[0.1.0-preview.14]" /></ItemGroup></Project>' | Set-Content -LiteralPath $project -Encoding utf8
+          $originalCache=$env:NUGET_PACKAGES
+          $env:NUGET_PACKAGES=Join-Path $consumer 'cache'
+          try {
+            Invoke-Guard 'Isolated package-only consumer restore' 'dotnet' @('restore',$project,'--configfile',$config) '' 0
+            Invoke-Guard 'Actual integration packages, PE and isolated consumer' 'dotnet' @('run','--project','tools/PackageDependencyAudit/PackageDependencyAudit.csproj','-c','Release','--','--self-test',$feed,(Join-Path $consumer 'obj/project.assets.json'),'src/ForgeRichEditor.Proofing.Harper/bin/Release/net10.0/ForgeRichEditor.Proofing.Harper.dll','src/ForgeRichEditor.Proofing.Hunspell/bin/Release/net10.0/ForgeRichEditor.Proofing.Hunspell.dll','0.1.0-preview.14',$sha) '^(PASS: 3 supported package inventories|PASS: 5 packaged/provider PE boundaries|PASS: 1 isolated package consumer closure|PASS: 31 package dependency controls)$' 4
+          } finally {$env:NUGET_PACKAGES=$originalCache}
+          if($graphFailed){throw 'Source dependency audit rejected candidate; package check completed independently.'}
+
+      - name: Remove private working files
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & dotnet build-server shutdown *> $null
+          Get-Process -Name dotnet,VBCSCompiler,MSBuild -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          foreach ($path in @((Join-Path $env:GITHUB_WORKSPACE 'private-editor'),(Join-Path $env:RUNNER_TEMP 'nf-editor-validation'))) {
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+          }
