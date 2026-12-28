@@ -182,6 +182,8 @@ jobs:
               $report >> $env:GITHUB_STEP_SUMMARY
             } else { Write-Host 'Engine failure comparison unavailable.' }
           }
+          $renderOk = Invoke-Suite 'upstream/tests/AvaloniaRichEditor.Tests.Render/AvaloniaRichEditor.Tests.Render.csproj' 'SharedPreviewRender' 'FullyQualifiedName~PreviewRasterScaleChecks|FullyQualifiedName~ImagePlaceholderThemeChecks'
+          if (-not $renderOk) { throw 'Shared preview book scale or theme-neutral image regression failed.' }
           if (-not $engineOk -or -not $integrationOk) { throw 'Editor validation did not pass.' }
       - name: Remove private working files
         if: always()
