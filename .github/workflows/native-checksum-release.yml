@@ -52,7 +52,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: Luncor/ForgeRichEditor
-          ref: 3cebb3dbd460301e671c458cf6085c0996757488
+          ref: 1439899237e2bf5956227e44dab7d1c47868f045
           token: ${{ secrets.FORGE_SOURCE_READ_TOKEN }}
           persist-credentials: false
           fetch-depth: 1
