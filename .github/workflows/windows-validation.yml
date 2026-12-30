@@ -290,6 +290,28 @@ jobs:
               if ($setupPhase.Count -eq 1) { Write-Host $setupPhase[0] }
               $arcStage = @(Get-Content -LiteralPath $log | Where-Object { $_ -cmatch '^NF_ARC_STAGE: [1-4][0-9]{2}$' })
               if ($arcStage.Count -gt 0) { Write-Host $arcStage[-1] }
+              $failureMap=[ordered]@{
+                'Synthetic snapshot probe failed.'='failed-marker'
+                'Preview exited during snapshot probe.'='exited-probe'
+                'Synthetic snapshot probe did not complete.'='probe-timeout'
+                'Large ARC metrics missing.'='metrics-missing'
+                'Invalid synthetic metric.'='metric-format'
+                'Preview exited unexpectedly after launch.'='exited-after-probe'
+              }
+              $privateLog=Get-Content -LiteralPath $log -Raw
+              foreach($key in $failureMap.Keys){if($privateLog.Contains($key)){Write-Host ('NF_PREVIEW_FAILURE: '+$failureMap[$key])}}
+              $failed=Join-Path $stage 'smoke-extracted/editor-probe/failed'
+              if(Test-Path -LiteralPath $failed -PathType Leaf){
+                $failureType=(Get-Content -LiteralPath $failed -Raw).Trim()
+                $allowed=@('InvalidDataException','IOException','UnauthorizedAccessException','InvalidOperationException','OutOfMemoryException','TypeInitializationException','NullReferenceException','ArgumentException')
+                if($failureType -cnotin $allowed){$failureType='unknown'}
+                Write-Host ('NF_PREVIEW_FAILURE_TYPE: '+$failureType)
+              }
+              $probeCheckpoint=Join-Path $stage 'smoke-extracted/editor-probe/arc-stage.txt'
+              if(Test-Path -LiteralPath $probeCheckpoint -PathType Leaf){
+                $checkpointValue=(Get-Content -LiteralPath $probeCheckpoint -Raw).Trim()
+                if($checkpointValue -cmatch '^[1-4][0-9]{2}$'){Write-Host ('NF_ARC_STAGE: '+$checkpointValue)}
+              }
               $codes = foreach ($line in Get-Content -LiteralPath $log) {
                 if ($line -match '(?i)\b(?:error|warning)\s+((?:CS|CA|NU|MSB|NETSDK|AVLN|IL|AD)\d{3,5})\b') {
                   $code = $Matches[1].ToUpperInvariant()
