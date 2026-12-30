@@ -59,7 +59,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: Luncor/ForgeRichEditor
-          ref: ${{ steps.source.outputs.sha == '823db5cadf5da83e4f267ef52c08d45bed150b1c' && '1439899237e2bf5956227e44dab7d1c47868f045' || (steps.source.outputs.sha == 'cceae03e183e434ccead3dc3e78b80f2314f8fa6' || steps.source.outputs.sha == 'f5ddeb21babcc1765f695df82c9a22d7bc4a3d09' || steps.source.outputs.sha == '6f938f31aa245d71892b101efd31be4fdbf85f91' || steps.source.outputs.sha == 'b3c3caeaa9cff2edafe00aa225507e169ad1e594') && '3cebb3dbd460301e671c458cf6085c0996757488' || (steps.source.outputs.sha == 'a25fda451d6e56a99b76fc413ad602983f5e684d' || steps.source.outputs.sha == 'dd9ac2e89841d311c08f49578f3ef85f8ced3499' || steps.source.outputs.sha == '328db376906402ff16fa2785e06e3f7c4efef87b' || steps.source.outputs.sha == 'e1fb873974e4dcc1f5aa3976b5906b24045ef3d3' || steps.source.outputs.sha == '21e9ff71e71bbd2dbe6cc08c0ce2a1f4f38a57e4' || steps.source.outputs.sha == 'b6a095b742847fdb4113a6902ede0d0922280de8') && '769761a19bf35d7a74b6f35876a2c4ec73393b12' || 'cf7412edea9f9668d0e0b5cefdd0abca3745506a' }}
+          ref: ${{ (steps.source.outputs.sha == '823db5cadf5da83e4f267ef52c08d45bed150b1c' || steps.source.outputs.sha == 'dd72e75f02ec51c6c1cff44b9d5ef7cdaa8052e0') && '1439899237e2bf5956227e44dab7d1c47868f045' || (steps.source.outputs.sha == 'cceae03e183e434ccead3dc3e78b80f2314f8fa6' || steps.source.outputs.sha == 'f5ddeb21babcc1765f695df82c9a22d7bc4a3d09' || steps.source.outputs.sha == '6f938f31aa245d71892b101efd31be4fdbf85f91' || steps.source.outputs.sha == 'b3c3caeaa9cff2edafe00aa225507e169ad1e594') && '3cebb3dbd460301e671c458cf6085c0996757488' || (steps.source.outputs.sha == 'a25fda451d6e56a99b76fc413ad602983f5e684d' || steps.source.outputs.sha == 'dd9ac2e89841d311c08f49578f3ef85f8ced3499' || steps.source.outputs.sha == '328db376906402ff16fa2785e06e3f7c4efef87b' || steps.source.outputs.sha == 'e1fb873974e4dcc1f5aa3976b5906b24045ef3d3' || steps.source.outputs.sha == '21e9ff71e71bbd2dbe6cc08c0ce2a1f4f38a57e4' || steps.source.outputs.sha == 'b6a095b742847fdb4113a6902ede0d0922280de8') && '769761a19bf35d7a74b6f35876a2c4ec73393b12' || 'cf7412edea9f9668d0e0b5cefdd0abca3745506a' }}
           token: ${{ secrets.FORGE_SOURCE_READ_TOKEN }}
           persist-credentials: false
           fetch-depth: 1
@@ -249,7 +249,308 @@ jobs:
             Invoke-PrivateCheck 'Public checksum isolated contract' @('run','--project',$contract,'-c','Release','-p:NovelForgeReleaseFeedMode=public-checksum','--','public-checksum') $contractProof
             Invoke-PrivateCheck 'Public signed isolated contract' @('run','--project',$contract,'-c','Release','-p:NovelForgeReleaseFeedMode=public','--','public') $contractProof
             Invoke-PrivateCheck 'Default public isolated contract' @('run','--project',$contract,'-c','Release','--','public') $contractProof
-            Invoke-PrivateCheck 'Automatic handoff and actual process exit' @('run','--project','tests/NovelForge.LauncherChecks','-c','Release','--','--automatic-update-contract') '^NF_AUTO_UPDATE_(ROUTE|APPROVAL_ORDER_AND_STAGING|REAL_PROCESS_EXIT)_PASSED$' 3
+            Invoke-PrivateCheck 'Automatic handoff and actual process exit' @('run','--project','tests/NovelForge.LauncherChecks','-c','Release','--','--automatic-update-contract') '^NF_AUTO_UPDATE_(ROUTE|APPROVAL_ORDER_AND_STAGING|REAL_PROCESS_EXIT)_PASSED
+            # Synthetic public key and identity only; no actual owner tokens or signing material.
+            $null=New-Item -ItemType Directory -Path $ownerRoot
+            $key=Join-Path $ownerRoot 'fixture-public.der'
+            $ec=[Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+            try{[IO.File]::WriteAllBytes($key,$ec.ExportSubjectPublicKeyInfo())}finally{$ec.Dispose()}
+            $art=Join-Path $env:RUNNER_TEMP 'nf-approved-launcher-proof/art'
+            $ownerPublish=Join-Path $ownerRoot 'launcher'
+            & dotnet publish 'src/NovelForge.Launcher/NovelForge.Launcher.csproj' -c Release -r win-x64 --self-contained true -o $ownerPublish --nologo '-p:PublishSingleFile=true' '-p:IncludeNativeLibrariesForSelfExtract=true' '-p:EnableCompressionInSingleFile=true' '-p:DebugType=embedded' '-p:NovelForgeEnableLauncherPublication=true' '-p:Version=0.0.1' "-p:NovelForgeLauncherArtworkDirectory=$art" "-p:NovelForgeReleasePublicKey=$key" @owner *> $log
+            if($LASTEXITCODE -ne 0){throw 'Synthetic owner launcher publish failed; private log withheld.'}
+            # Only the exact standalone EXE is distributed; native vendor PDB sidecars are not.
+            $ownerDistribution=Join-Path $ownerRoot 'distribution'
+            $null=New-Item -ItemType Directory -Path $ownerDistribution
+            $ownerSource=Join-Path $ownerPublish 'NovelForge.Launcher.exe'
+            $ownerTarget=Join-Path $ownerDistribution 'NovelForge.Launcher.exe'
+            Copy-Item -LiteralPath $ownerSource -Destination $ownerTarget
+            if((Get-FileHash -LiteralPath $ownerSource -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath $ownerTarget -Algorithm SHA256).Hash){throw 'Exact owner standalone copy differs.'}
+            Invoke-PrivateCheck 'Synthetic owner standalone publication' @('run','--project',$audit,'-c','Release','--','publish','launcher',$ownerDistribution,'owner-private',(Join-Path $root 'src/NovelForge.Launcher/obj/project.assets.json')) '^NF_DEPENDENCY_PUBLISH_PASS: [0-9]{1,8} [0-9]{1,8}$'
+            "NF_ENABLE_DEPENDENCY_AUDIT=1" >> $env:GITHUB_ENV
+          } finally {
+            Remove-Item -LiteralPath $ownerRoot,$log -Recurse -Force -ErrorAction SilentlyContinue
+          }
+      - name: Validate portable preview staging (no upload)
+        id: preview
+        working-directory: private-source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP 'nf-preview-stage'
+          $log = Join-Path $env:RUNNER_TEMP 'nf-preview.log'
+          try {
+            & pwsh -NoProfile -File ./scripts/Build-PortablePreview.ps1 -OutputRoot $stage -SmokeTest *> $log
+            if ($LASTEXITCODE -ne 0) {
+              $stages = @(Get-Content -LiteralPath $log | Where-Object { $_ -cmatch '^NF_PREVIEW_STAGE: (initialize|publish|runtime|notices|private-file-check|manifest|zip|complete|archive-verify|launch|window|close|smoke-complete)$' })
+              if ($stages.Count -gt 0) { Write-Host $stages[-1] }
+              # Only the two fixed runner phase identifiers; never expose private output.
+              $setupPhase = @(Get-Content -LiteralPath $log | Where-Object { $_ -cmatch '^NF_SIGNED_PHASE: 0[0-8] (00|09|10)$' })
+              if ($setupPhase.Count -eq 1) { Write-Host $setupPhase[0] }
+              $arcStage = @(Get-Content -LiteralPath $log | Where-Object { $_ -cmatch '^NF_ARC_STAGE: [1-4][0-9]{2}$' })
+              if ($arcStage.Count -gt 0) { Write-Host $arcStage[-1] }
+              $codes = foreach ($line in Get-Content -LiteralPath $log) {
+                if ($line -match '(?i)\b(?:error|warning)\s+((?:CS|CA|NU|MSB|NETSDK|AVLN|IL|AD)\d{3,5})\b') {
+                  $code = $Matches[1].ToUpperInvariant()
+                  $position = 'no-location'
+                  if ($line -match '([^\\/]+\.cs)\((\d+),(\d+)\)\s*:') {
+                    $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Matches[1].ToLowerInvariant()))).Substring(0,12)
+                    $position = "$hash/$($Matches[2])/$($Matches[3])"
+                  }
+                  "$code $position"
+                }
+              }
+              $codes | Sort-Object -Unique | Select-Object -First 30 | ForEach-Object { Write-Host "Preview diagnostic: $_" }
+              throw 'Portable preview staging failed. No private log is published.'
+            }
+            $dependencyProofs=@(Get-Content -LiteralPath $log | Where-Object {$_ -cmatch '^NF_DEPENDENCY_PUBLISH_PASS: [0-9]{1,8} [0-9]{1,8}$'})
+            $productionSize=@(Get-Content -LiteralPath $log | Where-Object {$_ -cmatch '^NF_DEPENDENCY_PAYLOAD: [0-9]{1,8} [0-9]{1,16} [0-9]{1,16}$'})
+            if($dependencyProofs.Count -ne 2 -or $productionSize.Count -ne 1){throw 'Production dependency proof missing.'}
+            foreach($proof in $dependencyProofs){Write-Host $proof}
+            Write-Host $productionSize[0]
+            $audit='tools/DependencyAudit/DependencyAudit.csproj'
+            $previewProofLog=Join-Path $env:RUNNER_TEMP 'nf-preview-audit.log'
+            try {
+              & dotnet run --project $audit -c Release -- publish desktop (Join-Path $stage 'portable') preview (Join-Path (Get-Location).Path 'src/NovelForge.Desktop/obj/project.assets.json') *> $previewProofLog
+              if($LASTEXITCODE -ne 0){throw 'Portable preview dependency audit rejected candidate.'}
+              $previewProof=@(Get-Content -LiteralPath $previewProofLog | Where-Object {$_ -cmatch '^NF_DEPENDENCY_PUBLISH_PASS: [0-9]{1,8} [0-9]{1,8}$'})
+              if($previewProof.Count -ne 1){throw 'Portable preview dependency proof missing.'}
+              Write-Host $previewProof[0]
+            }finally{Remove-Item -LiteralPath $previewProofLog -Force -ErrorAction SilentlyContinue}
+            # Only explicitly allowlisted integer metrics from the synthetic probe.
+            foreach ($line in Get-Content -LiteralPath $log) {
+              if ($line -cmatch '^NF_ARC_METRIC: (words|images|initial_payload_bytes|open_ms|initial_layout_ms|scroll_end_layout_ms|scroll_home_layout_ms|insert_ms|undo_ms|redo_ms|starts|save_ms|reopen_ms|working_set_bytes|process_peak_working_set_bytes|managed_bytes)=[0-9]{1,16}$') { Write-Host $line }
+            }
+            Write-Host 'Portable preview staging, integrity and native startup checks passed; no artifact uploaded.'
+          } finally {
+            if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+          }
+      - name: Remove private working files
+        id: cleanup
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & dotnet build-server shutdown *> $null
+          # This is a dedicated, ephemeral GitHub-hosted Windows runner.
+          # Stop remaining dotnet build/restore processes before removing the checkout.
+          Get-Process -Name dotnet,VBCSCompiler,MSBuild -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          foreach ($name in @('nf-build.log','nf-checks.log','nf-preview.log','nf-approved-art.zip','nf-approved-launcher-proof.log','nf-launcher-publish-assets.json','nf-dependency-private.log','nf-preview-audit.log')) {
+            $path = Join-Path $env:RUNNER_TEMP $name
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+          }
+          foreach ($path in @((Join-Path $env:GITHUB_WORKSPACE 'private-editor'),(Join-Path $env:GITHUB_WORKSPACE 'private-artwork'),(Join-Path $env:RUNNER_TEMP 'nf-forge-feed'),(Join-Path $env:RUNNER_TEMP 'nf-nuget'),(Join-Path $env:RUNNER_TEMP 'nf-approved-launcher-proof'))) {
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+          }
+          $source = Join-Path $env:GITHUB_WORKSPACE 'private-source'
+          for ($attempt = 1; $attempt -le 4; $attempt++) {
+            if (-not (Test-Path -LiteralPath $source)) { break }
+            try { Remove-Item -LiteralPath $source -Recurse -Force -ErrorAction Stop }
+            catch {
+              if ($attempt -eq 4) { throw 'Private cleanup failed; hosted runner disposal will remove the workspace.' }
+              Start-Sleep -Seconds 2
+            }
+          }
+
+  record-status:
+    needs: validate
+    if: ${{ always() && !cancelled() && github.repository == 'Luncor/NovelForge-Updates' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout public metadata only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: main
+          fetch-depth: 1
+      - name: Write sanitized validation record
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
+          VALIDATION: ${{ needs.validate.result }}
+          BUILD: ${{ needs.validate.outputs.build }}
+          CHECKS: ${{ needs.validate.outputs.checks }}
+          CLEANUP: ${{ needs.validate.outputs.cleanup }}
+          PREVIEW: ${{ needs.validate.outputs.preview }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then SOURCE_SHA=unknown; fi
+          safe_status() {
+            case "$1" in success|failure|cancelled|skipped) printf '%s' "$1";; *) printf 'unknown';; esac
+          }
+          {
+            printf '# Son doğrulama durumu\n\n'
+            printf 'Otomatik kayıt: %s UTC\n\n' "$(date -u +'%Y-%m-%d %H:%M:%S')"
+            printf -- '- Kaynak SHA: `%s`\n' "$SOURCE_SHA"
+            printf -- '- Doğrulama: %s\n' "$(safe_status "$VALIDATION")"
+            printf -- '- Derleme: %s\n' "$(safe_status "$BUILD")"
+            printf -- '- Testler: %s\n' "$(safe_status "$CHECKS")"
+            printf -- '- Portable paket denetimi: %s\n' "$(safe_status "$PREVIEW")"
+            printf -- '- Temizlik: %s\n' "$(safe_status "$CLEANUP")"
+            printf -- '- Run: [#%s / attempt %s](%s/%s/actions/runs/%s)\n' "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+            printf '\nBu kayıt yalnız ilgili SHA içindir; fiziksel kabul veya yayın onayı değildir. Güncel Actions sonucu önceliklidir.\n'
+          } > SON_DURUM.md
+          cat SON_DURUM.md >> "$GITHUB_STEP_SUMMARY"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- SON_DURUM.md
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m 'ci: record validation status [skip ci]'
+          git push origin HEAD:main
+ 3
+            Invoke-PrivateCheck 'Bounded updater archives and 31-release regression' @('run','--project','tests/NovelForge.LauncherChecks','-c','Release','-p:NovelForgeReleaseFeedMode=public-checksum','--','--archive-retention-contract') '^NF_ARCHIVE_RETENTION_(31_UPDATE_CYCLES|LEGACY_BACKLOG|SAFETY)_PASSED
+            # Synthetic public key and identity only; no actual owner tokens or signing material.
+            $null=New-Item -ItemType Directory -Path $ownerRoot
+            $key=Join-Path $ownerRoot 'fixture-public.der'
+            $ec=[Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+            try{[IO.File]::WriteAllBytes($key,$ec.ExportSubjectPublicKeyInfo())}finally{$ec.Dispose()}
+            $art=Join-Path $env:RUNNER_TEMP 'nf-approved-launcher-proof/art'
+            $ownerPublish=Join-Path $ownerRoot 'launcher'
+            & dotnet publish 'src/NovelForge.Launcher/NovelForge.Launcher.csproj' -c Release -r win-x64 --self-contained true -o $ownerPublish --nologo '-p:PublishSingleFile=true' '-p:IncludeNativeLibrariesForSelfExtract=true' '-p:EnableCompressionInSingleFile=true' '-p:DebugType=embedded' '-p:NovelForgeEnableLauncherPublication=true' '-p:Version=0.0.1' "-p:NovelForgeLauncherArtworkDirectory=$art" "-p:NovelForgeReleasePublicKey=$key" @owner *> $log
+            if($LASTEXITCODE -ne 0){throw 'Synthetic owner launcher publish failed; private log withheld.'}
+            # Only the exact standalone EXE is distributed; native vendor PDB sidecars are not.
+            $ownerDistribution=Join-Path $ownerRoot 'distribution'
+            $null=New-Item -ItemType Directory -Path $ownerDistribution
+            $ownerSource=Join-Path $ownerPublish 'NovelForge.Launcher.exe'
+            $ownerTarget=Join-Path $ownerDistribution 'NovelForge.Launcher.exe'
+            Copy-Item -LiteralPath $ownerSource -Destination $ownerTarget
+            if((Get-FileHash -LiteralPath $ownerSource -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath $ownerTarget -Algorithm SHA256).Hash){throw 'Exact owner standalone copy differs.'}
+            Invoke-PrivateCheck 'Synthetic owner standalone publication' @('run','--project',$audit,'-c','Release','--','publish','launcher',$ownerDistribution,'owner-private',(Join-Path $root 'src/NovelForge.Launcher/obj/project.assets.json')) '^NF_DEPENDENCY_PUBLISH_PASS: [0-9]{1,8} [0-9]{1,8}$'
+            "NF_ENABLE_DEPENDENCY_AUDIT=1" >> $env:GITHUB_ENV
+          } finally {
+            Remove-Item -LiteralPath $ownerRoot,$log -Recurse -Force -ErrorAction SilentlyContinue
+          }
+      - name: Validate portable preview staging (no upload)
+        id: preview
+        working-directory: private-source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP 'nf-preview-stage'
+          $log = Join-Path $env:RUNNER_TEMP 'nf-preview.log'
+          try {
+            & pwsh -NoProfile -File ./scripts/Build-PortablePreview.ps1 -OutputRoot $stage -SmokeTest *> $log
+            if ($LASTEXITCODE -ne 0) {
+              $stages = @(Get-Content -LiteralPath $log | Where-Object { $_ -cmatch '^NF_PREVIEW_STAGE: (initialize|publish|runtime|notices|private-file-check|manifest|zip|complete|archive-verify|launch|window|close|smoke-complete)$' })
+              if ($stages.Count -gt 0) { Write-Host $stages[-1] }
+              # Only the two fixed runner phase identifiers; never expose private output.
+              $setupPhase = @(Get-Content -LiteralPath $log | Where-Object { $_ -cmatch '^NF_SIGNED_PHASE: 0[0-8] (00|09|10)$' })
+              if ($setupPhase.Count -eq 1) { Write-Host $setupPhase[0] }
+              $arcStage = @(Get-Content -LiteralPath $log | Where-Object { $_ -cmatch '^NF_ARC_STAGE: [1-4][0-9]{2}$' })
+              if ($arcStage.Count -gt 0) { Write-Host $arcStage[-1] }
+              $codes = foreach ($line in Get-Content -LiteralPath $log) {
+                if ($line -match '(?i)\b(?:error|warning)\s+((?:CS|CA|NU|MSB|NETSDK|AVLN|IL|AD)\d{3,5})\b') {
+                  $code = $Matches[1].ToUpperInvariant()
+                  $position = 'no-location'
+                  if ($line -match '([^\\/]+\.cs)\((\d+),(\d+)\)\s*:') {
+                    $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Matches[1].ToLowerInvariant()))).Substring(0,12)
+                    $position = "$hash/$($Matches[2])/$($Matches[3])"
+                  }
+                  "$code $position"
+                }
+              }
+              $codes | Sort-Object -Unique | Select-Object -First 30 | ForEach-Object { Write-Host "Preview diagnostic: $_" }
+              throw 'Portable preview staging failed. No private log is published.'
+            }
+            $dependencyProofs=@(Get-Content -LiteralPath $log | Where-Object {$_ -cmatch '^NF_DEPENDENCY_PUBLISH_PASS: [0-9]{1,8} [0-9]{1,8}$'})
+            $productionSize=@(Get-Content -LiteralPath $log | Where-Object {$_ -cmatch '^NF_DEPENDENCY_PAYLOAD: [0-9]{1,8} [0-9]{1,16} [0-9]{1,16}$'})
+            if($dependencyProofs.Count -ne 2 -or $productionSize.Count -ne 1){throw 'Production dependency proof missing.'}
+            foreach($proof in $dependencyProofs){Write-Host $proof}
+            Write-Host $productionSize[0]
+            $audit='tools/DependencyAudit/DependencyAudit.csproj'
+            $previewProofLog=Join-Path $env:RUNNER_TEMP 'nf-preview-audit.log'
+            try {
+              & dotnet run --project $audit -c Release -- publish desktop (Join-Path $stage 'portable') preview (Join-Path (Get-Location).Path 'src/NovelForge.Desktop/obj/project.assets.json') *> $previewProofLog
+              if($LASTEXITCODE -ne 0){throw 'Portable preview dependency audit rejected candidate.'}
+              $previewProof=@(Get-Content -LiteralPath $previewProofLog | Where-Object {$_ -cmatch '^NF_DEPENDENCY_PUBLISH_PASS: [0-9]{1,8} [0-9]{1,8}$'})
+              if($previewProof.Count -ne 1){throw 'Portable preview dependency proof missing.'}
+              Write-Host $previewProof[0]
+            }finally{Remove-Item -LiteralPath $previewProofLog -Force -ErrorAction SilentlyContinue}
+            # Only explicitly allowlisted integer metrics from the synthetic probe.
+            foreach ($line in Get-Content -LiteralPath $log) {
+              if ($line -cmatch '^NF_ARC_METRIC: (words|images|initial_payload_bytes|open_ms|initial_layout_ms|scroll_end_layout_ms|scroll_home_layout_ms|insert_ms|undo_ms|redo_ms|starts|save_ms|reopen_ms|working_set_bytes|process_peak_working_set_bytes|managed_bytes)=[0-9]{1,16}$') { Write-Host $line }
+            }
+            Write-Host 'Portable preview staging, integrity and native startup checks passed; no artifact uploaded.'
+          } finally {
+            if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+          }
+      - name: Remove private working files
+        id: cleanup
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & dotnet build-server shutdown *> $null
+          # This is a dedicated, ephemeral GitHub-hosted Windows runner.
+          # Stop remaining dotnet build/restore processes before removing the checkout.
+          Get-Process -Name dotnet,VBCSCompiler,MSBuild -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          foreach ($name in @('nf-build.log','nf-checks.log','nf-preview.log','nf-approved-art.zip','nf-approved-launcher-proof.log','nf-launcher-publish-assets.json','nf-dependency-private.log','nf-preview-audit.log')) {
+            $path = Join-Path $env:RUNNER_TEMP $name
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+          }
+          foreach ($path in @((Join-Path $env:GITHUB_WORKSPACE 'private-editor'),(Join-Path $env:GITHUB_WORKSPACE 'private-artwork'),(Join-Path $env:RUNNER_TEMP 'nf-forge-feed'),(Join-Path $env:RUNNER_TEMP 'nf-nuget'),(Join-Path $env:RUNNER_TEMP 'nf-approved-launcher-proof'))) {
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+          }
+          $source = Join-Path $env:GITHUB_WORKSPACE 'private-source'
+          for ($attempt = 1; $attempt -le 4; $attempt++) {
+            if (-not (Test-Path -LiteralPath $source)) { break }
+            try { Remove-Item -LiteralPath $source -Recurse -Force -ErrorAction Stop }
+            catch {
+              if ($attempt -eq 4) { throw 'Private cleanup failed; hosted runner disposal will remove the workspace.' }
+              Start-Sleep -Seconds 2
+            }
+          }
+
+  record-status:
+    needs: validate
+    if: ${{ always() && !cancelled() && github.repository == 'Luncor/NovelForge-Updates' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout public metadata only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: main
+          fetch-depth: 1
+      - name: Write sanitized validation record
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
+          VALIDATION: ${{ needs.validate.result }}
+          BUILD: ${{ needs.validate.outputs.build }}
+          CHECKS: ${{ needs.validate.outputs.checks }}
+          CLEANUP: ${{ needs.validate.outputs.cleanup }}
+          PREVIEW: ${{ needs.validate.outputs.preview }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then SOURCE_SHA=unknown; fi
+          safe_status() {
+            case "$1" in success|failure|cancelled|skipped) printf '%s' "$1";; *) printf 'unknown';; esac
+          }
+          {
+            printf '# Son doğrulama durumu\n\n'
+            printf 'Otomatik kayıt: %s UTC\n\n' "$(date -u +'%Y-%m-%d %H:%M:%S')"
+            printf -- '- Kaynak SHA: `%s`\n' "$SOURCE_SHA"
+            printf -- '- Doğrulama: %s\n' "$(safe_status "$VALIDATION")"
+            printf -- '- Derleme: %s\n' "$(safe_status "$BUILD")"
+            printf -- '- Testler: %s\n' "$(safe_status "$CHECKS")"
+            printf -- '- Portable paket denetimi: %s\n' "$(safe_status "$PREVIEW")"
+            printf -- '- Temizlik: %s\n' "$(safe_status "$CLEANUP")"
+            printf -- '- Run: [#%s / attempt %s](%s/%s/actions/runs/%s)\n' "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+            printf '\nBu kayıt yalnız ilgili SHA içindir; fiziksel kabul veya yayın onayı değildir. Güncel Actions sonucu önceliklidir.\n'
+          } > SON_DURUM.md
+          cat SON_DURUM.md >> "$GITHUB_STEP_SUMMARY"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- SON_DURUM.md
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m 'ci: record validation status [skip ci]'
+          git push origin HEAD:main
+ 3
             # Synthetic public key and identity only; no actual owner tokens or signing material.
             $null=New-Item -ItemType Directory -Path $ownerRoot
             $key=Join-Path $ownerRoot 'fixture-public.der'
