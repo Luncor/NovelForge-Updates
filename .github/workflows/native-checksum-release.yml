@@ -48,6 +48,15 @@ jobs:
           persist-credentials: false
           fetch-depth: 1
           path: private-source
+      - name: Stage required Novel Forge Google desktop registration
+        shell: pwsh
+        env:
+          NF_GOOGLE_DESKTOP_JSON: ${{ secrets.NF_GOOGLE_DESKTOP_JSON }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'nf-google-release-registration'
+          & pwsh -NoProfile -File private-source/scripts/Stage-GoogleDesktopRegistration.ps1 -PackageFolder $root
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $root 'Tools/Cloud/GoogleDesktop.json') -PathType Leaf)) { throw 'Required Novel Forge Google desktop registration staging failed.' }
       - name: Checkout pinned editor
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -122,6 +131,14 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Application stage failed.' }
             $phase = '04'
             $app = Join-Path $stage 'application'
+            $registration = Join-Path $env:RUNNER_TEMP 'nf-google-release-registration/Tools/Cloud/GoogleDesktop.json'
+            $cloud = Join-Path $app 'Tools/Cloud'
+            $target = Join-Path $cloud 'GoogleDesktop.json'
+            if (-not (Test-Path -LiteralPath $registration -PathType Leaf) -or (Test-Path -LiteralPath $target)) { throw 'Required registration missing or unexpected duplicate.' }
+            [void][IO.Directory]::CreateDirectory($cloud)
+            Copy-Item -LiteralPath $registration -Destination $target
+            if (-not (Test-Path -LiteralPath $target -PathType Leaf) -or (Get-FileHash -LiteralPath $registration -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash) { throw 'Google desktop registration package proof failed.' }
+            Write-Host 'NF_GOOGLE_REGISTRATION_PAYLOAD_VERIFIED'
             $notices = Join-Path $app 'Licenses'
             foreach ($name in @('LICENSE','THIRD-PARTY-NOTICES.md')) {
               Copy-Item -LiteralPath (Join-Path $feed "notices/$name") -Destination (Join-Path $notices "ForgeRichEditor-$name")
@@ -177,7 +194,7 @@ jobs:
               }
             }
           }
-          foreach ($name in @('nf-release-feed','nf-release-cache','nf-release-stage','nf-bootstrap-stage','nf-release-delivery','nf-prior-release','nf-artwork-parts','nf-approved-art.zip','nf-release-nuget.config','nf-release-private.log')) {
+          foreach ($name in @('nf-release-feed','nf-release-cache','nf-release-stage','nf-bootstrap-stage','nf-release-delivery','nf-prior-release','nf-artwork-parts','nf-approved-art.zip','nf-release-nuget.config','nf-release-private.log','nf-google-release-registration')) {
             $path = Join-Path $env:RUNNER_TEMP $name
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
           }
