@@ -56,7 +56,7 @@ jobs:
           path: private-source
           submodules: false
       - name: Validate Novel Forge Google desktop registration (no network or upload)
-        if: steps.source.outputs.sha == 'd65aabee1a68bb14b263be83b2c5b3fa4df5fec8' || steps.source.outputs.sha == '1d8f7c8545b6b91e021a7c054925224b1734e614'
+        if: steps.source.outputs.sha == 'd65aabee1a68bb14b263be83b2c5b3fa4df5fec8' || steps.source.outputs.sha == '1d8f7c8545b6b91e021a7c054925224b1734e614' || steps.source.outputs.sha == '0f9b4a7e9e80b679847fa8f6d3e24d31f223e48e'
         shell: pwsh
         env:
           NF_GOOGLE_DESKTOP_JSON: ${{ secrets.NF_GOOGLE_DESKTOP_JSON }}
@@ -74,7 +74,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: Luncor/ForgeRichEditor
-          ref: ${{ (steps.source.outputs.sha == '823db5cadf5da83e4f267ef52c08d45bed150b1c' || steps.source.outputs.sha == '3e78b1d4ab20bc51a3e347293be56753ce8286f2' || steps.source.outputs.sha == 'd65aabee1a68bb14b263be83b2c5b3fa4df5fec8' || steps.source.outputs.sha == '1d8f7c8545b6b91e021a7c054925224b1734e614') && '1439899237e2bf5956227e44dab7d1c47868f045' || (steps.source.outputs.sha == 'cceae03e183e434ccead3dc3e78b80f2314f8fa6' || steps.source.outputs.sha == 'f5ddeb21babcc1765f695df82c9a22d7bc4a3d09' || steps.source.outputs.sha == '6f938f31aa245d71892b101efd31be4fdbf85f91' || steps.source.outputs.sha == 'b3c3caeaa9cff2edafe00aa225507e169ad1e594') && '3cebb3dbd460301e671c458cf6085c0996757488' || (steps.source.outputs.sha == 'a25fda451d6e56a99b76fc413ad602983f5e684d' || steps.source.outputs.sha == 'dd9ac2e89841d311c08f49578f3ef85f8ced3499' || steps.source.outputs.sha == '328db376906402ff16fa2785e06e3f7c4efef87b' || steps.source.outputs.sha == 'e1fb873974e4dcc1f5aa3976b5906b24045ef3d3' || steps.source.outputs.sha == '21e9ff71e71bbd2dbe6cc08c0ce2a1f4f38a57e4' || steps.source.outputs.sha == 'b6a095b742847fdb4113a6902ede0d0922280de8') && '769761a19bf35d7a74b6f35876a2c4ec73393b12' || 'cf7412edea9f9668d0e0b5cefdd0abca3745506a' }}
+          ref: ${{ (steps.source.outputs.sha == '823db5cadf5da83e4f267ef52c08d45bed150b1c' || steps.source.outputs.sha == '3e78b1d4ab20bc51a3e347293be56753ce8286f2' || steps.source.outputs.sha == 'd65aabee1a68bb14b263be83b2c5b3fa4df5fec8' || steps.source.outputs.sha == '1d8f7c8545b6b91e021a7c054925224b1734e614' || steps.source.outputs.sha == '0f9b4a7e9e80b679847fa8f6d3e24d31f223e48e') && '1439899237e2bf5956227e44dab7d1c47868f045' || (steps.source.outputs.sha == 'cceae03e183e434ccead3dc3e78b80f2314f8fa6' || steps.source.outputs.sha == 'f5ddeb21babcc1765f695df82c9a22d7bc4a3d09' || steps.source.outputs.sha == '6f938f31aa245d71892b101efd31be4fdbf85f91' || steps.source.outputs.sha == 'b3c3caeaa9cff2edafe00aa225507e169ad1e594') && '3cebb3dbd460301e671c458cf6085c0996757488' || (steps.source.outputs.sha == 'a25fda451d6e56a99b76fc413ad602983f5e684d' || steps.source.outputs.sha == 'dd9ac2e89841d311c08f49578f3ef85f8ced3499' || steps.source.outputs.sha == '328db376906402ff16fa2785e06e3f7c4efef87b' || steps.source.outputs.sha == 'e1fb873974e4dcc1f5aa3976b5906b24045ef3d3' || steps.source.outputs.sha == '21e9ff71e71bbd2dbe6cc08c0ce2a1f4f38a57e4' || steps.source.outputs.sha == 'b6a095b742847fdb4113a6902ede0d0922280de8') && '769761a19bf35d7a74b6f35876a2c4ec73393b12' || 'cf7412edea9f9668d0e0b5cefdd0abca3745506a' }}
           token: ${{ secrets.FORGE_SOURCE_READ_TOKEN }}
           persist-credentials: false
           fetch-depth: 1
@@ -229,9 +229,13 @@ jobs:
             foreach ($signal in $matched) { Write-Host "Bootstrap diagnostic: $($signal.Substring(14))" }
             throw 'Private checks failed. No private log is published.'
           }
-          if ($env:GITHUB_EVENT_NAME -eq 'push' -and '${{ steps.source.outputs.sha }}' -ceq '1d8f7c8545b6b91e021a7c054925224b1734e614') {
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and '${{ steps.source.outputs.sha }}' -cin @('1d8f7c8545b6b91e021a7c054925224b1734e614','0f9b4a7e9e80b679847fa8f6d3e24d31f223e48e')) {
             if (-not (Select-String -LiteralPath $log -SimpleMatch 'NF_CLOUD_BACKUP_INTERACTION_PASS')) { throw 'Cloud backup interaction regression evidence absent.' }
             Write-Host 'NF_CLOUD_BACKUP_INTERACTION_PASS'
+          }
+          if ('${{ steps.source.outputs.sha }}' -ceq '0f9b4a7e9e80b679847fa8f6d3e24d31f223e48e') {
+            if (@(Get-Content -LiteralPath $log | Where-Object {$_ -ceq 'NF_AUTOMATIC_CLOUD_OPEN_GATE_PASS'}).Count -ne 1) { throw 'Automatic cloud open-book gate proof absent.' }
+            Write-Host 'NF_AUTOMATIC_CLOUD_OPEN_GATE_PASS'
           }
           Write-Host 'Bootstrap checks passed.'
       - name: Verify modular dependency and update boundaries
